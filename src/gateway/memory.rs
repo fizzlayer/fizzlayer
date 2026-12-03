@@ -407,13 +407,24 @@ impl State {
             .as_str()
             .and_then(|value| Uuid::parse_str(value).ok())
             .unwrap_or_else(Uuid::new_v4);
+        let own_host = format!("https://{name}.gw.fizzlayer.com/mcp");
         let public_url = match payload["public_url"].as_str().filter(|url| !url.is_empty()) {
+            Some(_) if mode == "shared" => return json!({"error": "invalid_request"}),
+            Some(url) if mode == "dedicated" && url == own_host => own_host,
+            Some(url) if platform_url(url) => return json!({"error": "invalid_request"}),
             Some(url) if limits::remote_url_ok(url) && url.len() <= 300 => url.to_string(),
             Some(_) => return json!({"error": "invalid_request"}),
             None if mode == "selfhost" => return json!({"error": "invalid_request"}),
-            None if mode == "dedicated" => format!("https://{name}.gw.fizzlayer.com/mcp"),
+            None if mode == "dedicated" => own_host,
             None => format!("https://gw.fizzlayer.com/w/{id}/mcp"),
         };
+        if self
+            .gateways
+            .values()
+            .any(|gateway| gateway.public_url == public_url)
+        {
+            return json!({"error": "url_taken"});
+        }
         let hash = payload["registration_hash"].as_str().unwrap_or("");
         if hash.len() != 64 {
             return json!({"error": "invalid_request"});
@@ -1268,4 +1279,16 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+/// Mirrors ctl_create: hosts under gw.fizzlayer.com are assigned, not chosen.
+fn platform_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(&lower);
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = authority.split(':').next().unwrap_or("");
+    host == "gw.fizzlayer.com" || host.ends_with(".gw.fizzlayer.com")
 }

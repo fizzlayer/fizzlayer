@@ -134,6 +134,11 @@ pub fn map_code(code: &str, agent: bool) -> ApiError {
             "Your plan's seat limit is reached. Pro includes 3 seats. Remove a member or upgrade.",
         ),
         "conflict" => ApiError::new(409, "conflict", "That name is already used."),
+        "url_taken" => ApiError::new(
+            409,
+            "url_taken",
+            "That public_url is already used by another gateway.",
+        ),
         "invalid_request" => ApiError::new(400, "invalid_request", "Check the gateway request."),
         "rate_limited" => ApiError::new(
             429,
