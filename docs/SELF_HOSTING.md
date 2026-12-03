@@ -497,7 +497,7 @@ For an instance at `https://sensors.example.com`, configure the following in the
 | Setting | Value |
 | --- | --- |
 | Authentication → URL Configuration → Site URL | `https://sensors.example.com` |
-| Redirect URLs | `https://sensors.example.com/api/auth` and `https://sensors.example.com/app.html` |
+| Redirect URLs | `https://sensors.example.com/api/auth` and `https://sensors.example.com/app/sign-in` |
 | Email provider | Enable sign-ups and email confirmation |
 | SMTP | Your sender credentials and verified sender address |
 | Minimum password length | 12 characters |
@@ -514,7 +514,7 @@ Configure an email rate limit appropriate to your expected traffic. Supabase's b
 
 The app does not provide a TOTP/MFA challenge flow. Do not enable an enrollment flow that users cannot complete through this UI.
 
-For local development, also allow `http://localhost:3000/api/auth` and `http://localhost:3000/app.html`. Use a separate development Auth configuration for localhost passkeys.
+For local development, also allow `http://localhost:3000/api/auth` and `http://localhost:3000/app/sign-in`. Use a separate development Auth configuration for localhost passkeys.
 
 The narrow [production security profile](../supabase/config.production-security.toml) records additional settings to review, including database SSL enforcement. It is not a complete instance configuration. Do not push the full `supabase/config.toml` to production: it contains local URLs and development settings.
 
@@ -588,7 +588,7 @@ curl --fail https://sensors.example.com/api/status
 
 Expect `"status":"ok"` and `"database":"connected"`. A database failure still returns a JSON response with HTTP 200, so monitoring must inspect those fields. `unconfigured` means the Supabase variables are missing; `unavailable` means configuration or the connection failed. `invalid_host` means the request host was not allowed by the configuration described above.
 
-Anyone who can reach your deployment can create an account. Open `https://sensors.example.com/app.html`, create an account, confirm the email, and complete onboarding. New sign-ups are limited to 10 an hour per network. To keep a private instance closed after creating your own accounts, run `update public.fizz_instance_settings set sign_up_open = false;` in the Supabase SQL editor; existing accounts can still sign in. This also covers Supabase Auth users that have no Fizzlayer account yet, which turning off **Allow new users to sign up** in Supabase Auth settings does not.
+Anyone who can reach your deployment can create an account. Open `https://sensors.example.com/app`, create an account, confirm the email, and complete onboarding. New sign-ups are limited to 10 an hour per network. To keep a private instance closed after creating your own accounts, run `update public.fizz_instance_settings set sign_up_open = false;` in the Supabase SQL editor; existing accounts can still sign in. This also covers Supabase Auth users that have no Fizzlayer account yet, which turning off **Allow new users to sign up** in Supabase Auth settings does not.
 
 ## 5. Connect devices and agents
 
