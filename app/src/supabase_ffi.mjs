@@ -18,10 +18,6 @@ export function create_client(url, key) {
   });
 }
 
-export function page_origin() {
-  return globalThis.location?.origin ?? "";
-}
-
 // Drop the magic-link or OAuth code from the address bar after supabase-js reads it.
 export function strip_auth_params() {
   if (!globalThis.location || !globalThis.history) return;

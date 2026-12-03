@@ -31,6 +31,10 @@ pub struct GatewayClaims {
     pub sub: String,
     pub aud: String,
     pub ws: String,
+    /// The gateway this token was minted for. Each route requires it to match.
+    /// Tokens minted before this claim existed omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gw: Option<String>,
     pub jti: String,
     pub exp: u64,
     pub iat: u64,
@@ -56,6 +60,7 @@ impl SigningMaterial {
         &self,
         sub: &str,
         workspace: Uuid,
+        gateway: Uuid,
         audience: &str,
         jti: Uuid,
         ttl_secs: u64,
@@ -72,6 +77,7 @@ impl SigningMaterial {
             sub: sub.to_string(),
             aud: audience.to_string(),
             ws: workspace.to_string(),
+            gw: Some(gateway.to_string()),
             jti: jti.to_string(),
             iat: now,
             exp: now.saturating_add(ttl_secs),
@@ -221,10 +227,18 @@ mod tests {
         let again = load_or_create(&path).unwrap();
         assert_eq!(material.kid(), again.kid());
         let workspace = Uuid::new_v4();
+        let gateway = Uuid::new_v4();
         let jti = Uuid::new_v4();
         let audience = "http://agentgateway:3000/mcp";
         let token = material
-            .issue(&Uuid::new_v4().to_string(), workspace, audience, jti, 3600)
+            .issue(
+                &Uuid::new_v4().to_string(),
+                workspace,
+                gateway,
+                audience,
+                jti,
+                3600,
+            )
             .unwrap();
         assert!(!token.contains('\n'));
         let header = jsonwebtoken::decode_header(&token).unwrap();
@@ -238,6 +252,7 @@ mod tests {
         let decoded =
             jsonwebtoken::decode::<GatewayClaims>(&token, &decoding, &validation).unwrap();
         assert_eq!(decoded.claims.ws, workspace.to_string());
+        assert_eq!(decoded.claims.gw, Some(gateway.to_string()));
         assert_eq!(decoded.claims.jti, jti.to_string());
         assert!(decoded.claims.exp > decoded.claims.iat);
         let mode = fs::metadata(&path).unwrap().permissions().mode();
