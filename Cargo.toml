@@ -118,7 +118,7 @@ path = "api/gateway.rs"
 name = "fizz-serve"
 path = "src/bin/fizz-serve.rs"
 
-# Keep this table in sync with cli/Cargo.toml and
+# Keep this table in sync with cli/Cargo.toml, gateway/Cargo.toml, and
 # supabase/compute/fizz-worker/Cargo.toml. protocol.rs is compiled into all
 # three packages, so a lint enabled in only one of them will fail that package
 # when the shared file trips it.
