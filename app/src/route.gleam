@@ -82,10 +82,6 @@ pub fn tab_slug(tab: Tab) -> String {
   }
 }
 
-pub fn preview_path(name: String) -> String {
-  "/app/preview/" <> name
-}
-
 /// Parse a URL path. Paths outside the SPA are `Leave` so the caller can
 /// do a full page load and hit the static site.
 pub fn parse(path: String) -> Route {
