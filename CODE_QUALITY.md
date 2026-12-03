@@ -105,7 +105,7 @@ Turn these on in a follow-up once the code matches them. Allowing them globally 
 - Gleam: the Gleam SPA workflow (`.github/workflows/gleam.yml`) runs `gleam format --check`, `gleam build --warnings-as-errors`, and `gleam test` in `app/`, then builds the SPA.
 - Shell: `shellcheck` on the scripts listed above. `public/install.sh` is POSIX `sh`.
 - JavaScript: `node --check` in the security workflow. There is no package manifest and no ESLint yet.
-- Python: Home Assistant's hassfest workflow covers the integration. Ruff is not in CI. The M5Stick firmware is MicroPython; don't apply CPython pyupgrade rules to it.
+- Python: the Home Assistant workflow (`.github/workflows/home-assistant.yml`) runs HACS validation, hassfest, and `pytest` for `tests/homeassistant` on Python 3.14 with the versions pinned in `tests/homeassistant/requirements.txt` (`python -m pip install -r tests/homeassistant/requirements.txt && python -m pytest`). Ruff is not in CI. The M5Stick firmware is MicroPython; don't apply CPython pyupgrade rules to it.
 - SQL: no SQL linter. Do not rewrite applied migrations to satisfy one.
 
 ## Build artifacts
