@@ -380,10 +380,30 @@ async fn add_server(
         payload["ciphertext"] = json!(ciphertext);
         payload["key_id"] = json!(crypto::KEY_ID);
     }
+    if transport != "stdio" {
+        // The database knows the gateway's mode and refuses a shared gateway
+        // unless this is true. It cannot resolve names itself.
+        payload["resolves_public"] = json!(resolves_public(backend, target).await);
+    }
     Ok(json_ok(map_db(
         backend.call(Some(user), "add_server", payload).await?,
         false,
     )?))
+}
+
+/// Whether the shared fleet may proxy to `url`: a public https URL whose host
+/// is a public address, or a name whose every address is public right now.
+/// A name can change later, so this is a save-time check only.
+async fn resolves_public(backend: &impl Backend, url: &str) -> bool {
+    match discover::hosted_target(url) {
+        discover::HostedTarget::Refused => false,
+        discover::HostedTarget::Address => true,
+        discover::HostedTarget::Name(host, port) => {
+            backend.resolve(&host, port).await.is_ok_and(|addrs| {
+                !addrs.is_empty() && addrs.iter().all(|addr| crate::net::public_ip(addr.ip()))
+            })
+        }
+    }
 }
 
 /// The tools a server offers right now, asked of the server itself. Needs
@@ -602,9 +622,10 @@ async fn mint_token(
         .as_str()
         .and_then(|value| Uuid::parse_str(value).ok())
         .ok_or_else(unavailable)?;
+    let gateway_id = uuid_value(&minted["token"]["gateway_id"])?;
     let material = jwt::from_pem(&backend.signing_pem()?).map_err(|_| signing_bad())?;
     let token = material
-        .issue(&user.to_string(), workspace, audience, jti, ttl)
+        .issue(&user.to_string(), workspace, gateway_id, audience, jti, ttl)
         .map_err(|_| signing_bad())?;
     let mut body = minted;
     body["token"]["token"] = json!(token);
@@ -868,8 +889,16 @@ async fn fleet_config(
         .into_response();
     }
     match render_fleet_yaml(&specs, 3000) {
-        Ok(yaml) => yaml_response(yaml, &etag, revision),
-        Err(_) => ApiError::new(
+        Ok(render) if specs.is_empty() || render.skipped.len() < specs.len() => {
+            for skipped in &render.skipped {
+                eprintln!(
+                    "fizz-gateway: left gateway {} out of the fleet config: {}",
+                    skipped.gateway_id, skipped.reason
+                );
+            }
+            yaml_response(render.yaml, &etag, revision)
+        }
+        _ => ApiError::new(
             503,
             "unavailable",
             "The hosted fleet config could not be rendered.",
@@ -1567,12 +1596,13 @@ mod tests {
     async fn new_servers_allow_every_tool_and_list_tools_for_writers_only() {
         let (backend, _) = harness();
         backend.add_member("user-a", "user-c", "member");
+        // A self-hosted gateway may keep servers on its own network.
         let (_, _, created) = call(
             &backend,
             "POST",
             "/api/gateway/gateways",
             Some("user-a"),
-            Some(json!({"name": "home"})),
+            Some(json!({"name": "home", "mode": "selfhost", "public_url": "https://gw.example.com/mcp"})),
         )
         .await;
         let gateway = created["gateway"]["id"].as_str().unwrap().to_string();
@@ -1612,6 +1642,57 @@ mod tests {
         let (status, _, body) = call(&backend, "GET", &tools, Some("user-a"), None).await;
         assert_eq!(status, 400, "{body}");
         assert_eq!(body["error"]["code"], "upstream_blocked", "{body}");
+    }
+
+    #[tokio::test]
+    async fn shared_gateways_only_add_servers_that_resolve_to_public_addresses() {
+        let (backend, _) = harness();
+        let (_, _, created) = call(
+            &backend,
+            "POST",
+            "/api/gateway/gateways",
+            Some("user-a"),
+            Some(json!({"name": "home"})),
+        )
+        .await;
+        assert_eq!(created["gateway"]["mode"], "shared", "{created}");
+        let servers = format!(
+            "/api/gateway/gateways/{}/servers",
+            created["gateway"]["id"].as_str().unwrap()
+        );
+        for url in [
+            "http://docs.example/mcp",
+            "https://127.0.0.1:8443/mcp",
+            "https://169.254.1.1/mcp",
+            "https://[fd00::1]/mcp",
+            "https://intranet:8080/mcp",
+            "https://private.example/mcp",
+            "https://mixed.example/mcp",
+            "https://unknown.invalid/mcp",
+        ] {
+            let (status, _, body) = call(
+                &backend,
+                "POST",
+                &servers,
+                Some("user-a"),
+                Some(json!({"name": "probe", "url": url})),
+            )
+            .await;
+            assert_eq!(status, 400, "{url}: {body}");
+            assert_eq!(body["error"]["code"], "upstream_not_public", "{url}");
+        }
+        for url in ["https://docs.example/mcp", "https://1.1.1.1/mcp"] {
+            let name = if url.contains("docs") { "docs" } else { "cf" };
+            let (status, _, body) = call(
+                &backend,
+                "POST",
+                &servers,
+                Some("user-a"),
+                Some(json!({"name": name, "url": url})),
+            )
+            .await;
+            assert_eq!(status, 200, "{url}: {body}");
+        }
     }
 
     #[tokio::test]
@@ -1726,6 +1807,7 @@ mod tests {
         let claims = jwt::read_claims(client, &pem, audience).unwrap();
         assert_eq!(claims.aud, audience);
         assert_eq!(claims.ws, minted["token"]["workspace_id"].as_str().unwrap());
+        assert_eq!(claims.gw.as_deref(), Some(gateway.as_str()));
         assert_eq!(claims.jti, minted["token"]["jti"].as_str().unwrap());
         let (status, headers, pulled) = call(
             &backend,

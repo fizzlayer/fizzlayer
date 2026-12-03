@@ -6,15 +6,15 @@
 
 Fizzlayer Gateway is an MCP gateway in front of the servers your agents can call. You allow a tool, deny it, or hold it for a one-time approval. If the tool's description or input schema changes, the gateway hides it until you pin the new hash. Clients use ES256 JWTs. Upstream API keys are stored encrypted.
 
-The data plane is unmodified [agentgateway](https://github.com/agentgateway/agentgateway) v1.7. The policy sidecar is `fizz-guard`, in [`gateway/`](gateway/README.md). You can run that stack with Docker from this repository. fizzlayer.com does not host a shared gateway yet, and a Pro plan does not provision a dedicated machine. Sensors, the dashboard, and phone-call alerts are live at [fizzlayer.com/sensors](https://fizzlayer.com/sensors).
+The data plane is unmodified [agentgateway](https://github.com/agentgateway/agentgateway) v1.7. The policy sidecar is `fizz-guard`, in [`gateway/`](gateway/README.md). fizzlayer.com hosts a shared gateway on every plan: create one at [fizzlayer.com/app](https://fizzlayer.com/app) and agents dial `https://gw.fizzlayer.com/w/<gateway-id>/mcp`. Dedicated gateways on Pro are not provisioned yet. You can also run the whole stack with Docker from this repository. Sensors is no longer offered on fizzlayer.com. A self-hosted instance serves it with `FIZZ_SENSORS=1` (see [Sensors are opt-in](docs/SELF_HOSTING.md#sensors-are-opt-in)).
 
-[Website](https://fizzlayer.com) · [Gateway](https://fizzlayer.com/gateway) · [Gateway docs](https://fizzlayer.com/docs) · [Sensors docs](https://fizzlayer.com/sensors/docs) · [Self-hosting sensors](docs/SELF_HOSTING.md) · [CLI guide](docs/CLI.md)
+[Website](https://fizzlayer.com) · [Gateway](https://fizzlayer.com/gateway) · [Gateway docs](https://fizzlayer.com/docs) · [Gateway guides](docs/gateway/README.md) · [Self-hosting](docs/SELF_HOSTING.md) · [CLI guide](docs/CLI.md)
 
 Apache License 2.0. Copyright 2026 Fizzlayer LLC. One X account: [@fizzlayer](https://x.com/fizzlayer).
 
 ## Gateway
 
-Standalone mode builds a local image and runs agentgateway, `fizz-guard`, and a sample MCP server. Docker is the only extra install. The script writes `gateway/compose/.env` and does not print the passwords.
+Standalone mode builds a local image and runs agentgateway, `fizz-guard`, and a sample MCP server. You need Docker and `python3`. The script uses `python3` to write `gateway/compose/.env` and does not print the passwords.
 
 ```sh
 git clone --depth 1 https://github.com/fizzlayer/fizzlayer.git
@@ -31,7 +31,7 @@ docker compose --env-file .env up -d postgres fizz-config fizz-config-watch fizz
 
 There is no published `fizzlayer/gateway` image to `docker pull`. Tokens for this compose file use audience `http://agentgateway:3000/mcp`.
 
-The control plane is `/api/gateway/*` on the Rust API: gateways, servers, policies, pins, approvals, client JWTs, and `GET /api/gateway/jwks`. Linked mode is `fizz-agent pull`. It polls `GET /api/gateway/agent/config` with a `fizz_reg_…` token, writes the YAML, and lets agentgateway hot-reload it. It reports with `POST /api/gateway/agent/status`. Do not run `fizz-agent` and `fizz-config watch` on the same file. The linked compose check is `gateway/compose/test-linked.sh`. See [gateway/README.md](gateway/README.md) and the [gateway docs](https://fizzlayer.com/docs).
+The control plane is `/api/gateway/*` on the Rust API: gateways, servers, policies, pins, approvals, client JWTs, and `GET /api/gateway/jwks`. Linked mode is `fizz-agent pull`. It polls `GET /api/gateway/agent/config` with a `fizz_reg_…` token, writes the YAML, and lets agentgateway hot-reload it. It reports with `POST /api/gateway/agent/status`. Do not run `fizz-agent` and `fizz-config watch` on the same file. The linked compose check is `gateway/compose/test-linked.sh`. See [gateway/README.md](gateway/README.md), the [gateway docs](https://fizzlayer.com/docs), and the guides in [docs/gateway](docs/gateway/README.md): [getting started](docs/gateway/getting-started.md), [clients](docs/gateway/clients.md), [rules](docs/gateway/rules.md), [phone approvals](docs/gateway/phone-approvals.md), [self-hosting](docs/gateway/self-hosting.md), and [command-line tools](docs/gateway/cli.md).
 
 Phone-call approvals use the same AgentPhone path as sensor alerts. Hobbyist is 0 calls a month, Tinkerer 20, Pro 100, shared across alerts and approvals. Enterprise is unlimited unless a contract sets a cap. The guard reserves the call and returns. `/api/cron` dials it. The provider cannot collect a keypress, so the greeting tells you to approve in the app.
 
@@ -54,9 +54,7 @@ Fizzlayer includes a static web app, a Rust API deployed as Vercel Functions, a 
 
 ## Get started
 
-Try the [interactive demo](https://fizzlayer.com/demo.html) without an account. It uses simulated sensors and local example replies to show the dashboard, alerts, and call previews.
-
-[Create a free account](https://fizzlayer.com/app) to set up a gateway: add an MCP server, set a rule per tool, and copy a client config. Sensors stay at [/sensors](https://fizzlayer.com/sensors). You can also [deploy your own instance](docs/SELF_HOSTING.md).
+[Create a free account](https://fizzlayer.com/app) to set up a gateway: add an MCP server, set a rule per tool, and copy a client config. The [getting started guide](docs/gateway/getting-started.md) walks through it. You can also [deploy your own instance](docs/SELF_HOSTING.md). On an instance with Sensors turned on, the interactive demo at `/demo.html` shows the Sensors dashboard, alerts, and call previews with simulated sensors and no account.
 
 ## Fizzlayer CLI
 
@@ -124,7 +122,7 @@ You can still deploy into your own **Vercel and Supabase accounts**. The `api/*.
 
 3. Import the repository into Vercel using the **Other** framework preset and the repository root. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as server-side environment variables.
 4. Configure Supabase Auth, email delivery, and redirects for your deployment's domain. Deploy the app and verify that `/api/status` reports `database: "connected"`.
-5. Open `/app.html` on your deployment and create your first account. Anyone who can reach the deployment can sign up; to close a private instance afterwards, run `update public.fizz_instance_settings set sign_up_open = false;` in the Supabase SQL editor.
+5. Open `/app` on your deployment and create your first account. Anyone who can reach the deployment can sign up; to close a private instance afterwards, run `update public.fizz_instance_settings set sign_up_open = false;` in the Supabase SQL editor.
 
 Every account is a customer account; there is no separate administrator role. Keep the service-role key on the server and out of browser assets.
 
@@ -163,7 +161,7 @@ This opens HACS, or the Marketplace on Home Assistant 2026.11 and newer, and add
 
 Home Assistant shows a 6-digit code in the dialog title and in the pairing-code field. Open the Allow page from the link in that dialog and type the code there. The page also names the install. A code from a message is not enough, and there is no device token to copy. Then pick entities. Temperature, humidity, power, door, and leak sensors start selected. Each entity becomes a Fizzlayer sensor and counts toward the plan's device limit. A heartbeat about every 30 seconds keeps silence alerts working. Revoke the connection from the Sensors page or by removing the integration.
 
-The same steps are on the [Sensors page](https://fizzlayer.com/sensors#home-assistant) and in the [docs](https://fizzlayer.com/sensors/docs#home-assistant).
+The same steps are on the Sensors page and in the Sensors docs of a self-hosted instance with Sensors on.
 
 ### Without HACS
 
@@ -248,9 +246,10 @@ Fizzlayer is released under the [Apache License 2.0](LICENSE). Copyright 2026 Fi
 
 ## Documentation
 
-- [Gateway documentation](https://fizzlayer.com/docs) (`public/gateway-docs.html`)
+- [Gateway documentation](https://fizzlayer.com/docs) (`public/gateway-docs.html`, generated from `app/content/docs/gateway/`)
+- [Gateway guides](docs/gateway/README.md): getting started, clients, rules, phone approvals, self-hosting, and command-line tools
 - [Gateway data plane](gateway/README.md)
-- [Sensors documentation](https://fizzlayer.com/sensors/docs) (`public/docs.html`; its WebMCP tool table is generated by `node scripts/agent-cards.mjs`)
+- Sensors documentation at `/sensors/docs` on a self-hosted instance with Sensors on (`public/docs.html`; its WebMCP tool table is generated by `node scripts/agent-cards.mjs`)
 - [Self-hosting and operations](docs/SELF_HOSTING.md)
 - [CLI installation and usage](docs/CLI.md)
 - [Accounts, APIs, and integrations](docs/REFERENCE.md)
