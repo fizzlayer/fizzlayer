@@ -552,7 +552,7 @@ fn backend_auth(
 fn credential_ok(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 4096
-        && !value.chars().any(|c| c.is_control())
+        && !value.chars().any(char::is_control)
         && !value.contains("BEGIN ")
         && !value.contains("PRIVATE KEY")
 }
@@ -587,11 +587,11 @@ fn command_ok(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 200
         && !value.contains([' ', '\n', '\r', '\t'])
-        && !value.chars().any(|c| c.is_control())
+        && !value.chars().any(char::is_control)
 }
 
 fn arg_ok(value: &str) -> bool {
-    value.len() <= 200 && !value.chars().any(|c| c.is_control())
+    value.len() <= 200 && !value.chars().any(char::is_control)
 }
 
 /// Write `contents` only when the file would change, via a temp file and rename.
@@ -1128,9 +1128,10 @@ mod tests {
     #[test]
     fn upstream_binary_accepts_the_render_when_requested() {
         let Some(bin) = upstream_binary() else {
-            if std::env::var("REQUIRE_UPSTREAM_VALIDATE").ok().as_deref() == Some("1") {
-                panic!("AGENTGATEWAY_BIN must point at the pinned agentgateway binary");
-            }
+            assert!(
+                std::env::var("REQUIRE_UPSTREAM_VALIDATE").ok().as_deref() != Some("1"),
+                "AGENTGATEWAY_BIN must point at the pinned agentgateway binary"
+            );
             return;
         };
         let dir = std::env::temp_dir().join(format!("fizz-ag-{}", Uuid::new_v4()));

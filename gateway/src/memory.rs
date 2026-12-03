@@ -283,8 +283,7 @@ impl MemoryDb {
         let show_unreviewed = state
             .gateways
             .get(&gateway_id)
-            .map(|row| row.show_unreviewed)
-            .unwrap_or(false);
+            .is_some_and(|row| row.show_unreviewed);
         let mut keep = Vec::with_capacity(sights.len());
         for sight in sights {
             if !toolpin::tool_name_ok(&sight.tool) {

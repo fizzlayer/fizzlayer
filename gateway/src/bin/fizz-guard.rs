@@ -74,16 +74,11 @@ impl Guard {
         if message.method != "tools/call" {
             return Ok(pass());
         }
-        let server = message
-            .service_names
-            .first()
-            .map(String::as_str)
-            .unwrap_or("");
+        let server = message.service_names.first().map_or("", String::as_str);
         let server_label = if server.is_empty() { "unknown" } else { server };
         let bytes = message.mcp_request.as_deref().unwrap_or(b"{}");
-        let (tool, arguments) = match tool_call(bytes) {
-            Some(parsed) => parsed,
-            None => return Ok(reject("tool call was rejected")),
+        let Some((tool, arguments)) = tool_call(bytes) else {
+            return Ok(reject("tool call was rejected"));
         };
         let Some(identity) = identity(message.metadata_context.as_ref()) else {
             return Ok(reject("tool call was rejected"));
@@ -519,17 +514,18 @@ async fn main() {
                 env::var("FIZZ_GUARD_LISTEN").unwrap_or_else(|_| "0.0.0.0:9001".to_string());
             let port = listen.rsplit(':').next().unwrap_or("9001");
             let addr = format!("127.0.0.1:{port}");
-            match std::net::TcpStream::connect_timeout(
+            if std::net::TcpStream::connect_timeout(
                 &addr
                     .parse()
                     .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 1))),
                 Duration::from_secs(2),
-            ) {
-                Ok(_) => std::process::exit(0),
-                Err(_) => {
-                    eprintln!("fizz-guard: not ready");
-                    std::process::exit(1);
-                }
+            )
+            .is_ok()
+            {
+                std::process::exit(0)
+            } else {
+                eprintln!("fizz-guard: not ready");
+                std::process::exit(1);
             }
         }
         Some("serve") | None => {

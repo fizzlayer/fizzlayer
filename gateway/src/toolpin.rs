@@ -258,11 +258,7 @@ pub fn attribute_tool(services: &[String], client_name: &str) -> Attributed {
             if rest.is_empty() {
                 continue;
             }
-            if best
-                .as_ref()
-                .map(|(len, _, _)| prefix.len() > *len)
-                .unwrap_or(true)
-            {
+            if best.as_ref().is_none_or(|(len, _, _)| prefix.len() > *len) {
                 best = Some((prefix.len(), server.clone(), rest.to_string()));
             }
         }
