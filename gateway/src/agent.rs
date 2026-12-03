@@ -12,6 +12,7 @@ use reqwest::header::{AUTHORIZATION, HeaderValue, IF_NONE_MATCH};
 use serde_json::Value;
 
 use crate::config::{self, write_public};
+use crate::egress;
 use crate::error::{GatewayError, GatewayResult};
 
 const MAX_BYTES: usize = 1_048_576;
@@ -231,6 +232,9 @@ pub struct SyncOutcome {
     pub etag: Option<String>,
     pub revision: Option<i64>,
     pub report: Option<StatusReport>,
+    /// The fleet document as the control plane sent it, before private targets
+    /// were left out, so each later poll can check its hosts again.
+    pub fleet_body: Option<String>,
 }
 
 pub struct SyncRequest<'a> {
@@ -245,6 +249,8 @@ pub struct SyncRequest<'a> {
     pub fleet: bool,
     /// When set, the bind port is rewritten to this value before the file is replaced.
     pub listen_port: Option<u16>,
+    /// Fleet only: leave out targets whose host resolves to a non-public address.
+    pub public_upstreams_only: bool,
 }
 
 pub async fn sync_once(request: SyncRequest<'_>) -> SyncOutcome {
@@ -293,6 +299,7 @@ pub async fn sync_once(request: SyncRequest<'_>) -> SyncOutcome {
             etag,
             revision,
             report: None,
+            fleet_body: None,
         };
     }
     if status != 200 {
@@ -319,9 +326,25 @@ pub async fn sync_once(request: SyncRequest<'_>) -> SyncOutcome {
     } {
         return rejected(revision.unwrap_or(0), detail, etag, revision);
     }
+    let filter = request.fleet && request.public_upstreams_only;
+    let raw = filter.then(|| body.clone());
+    let body = if filter {
+        match egress::drop_private_targets(&body).await {
+            Ok((filtered, dropped)) => {
+                log_dropped(dropped);
+                filtered
+            }
+            Err(detail) => return rejected(revision.unwrap_or(0), detail, etag, revision),
+        }
+    } else {
+        body
+    };
     let previous = fs::read_to_string(request.config_path).ok();
     if previous.as_deref() == Some(body.as_str()) {
-        return applied(revision.unwrap_or(0), etag, revision);
+        return SyncOutcome {
+            fleet_body: raw,
+            ..applied(revision.unwrap_or(0), etag, revision)
+        };
     }
     if config::write_if_changed(request.config_path, &body).is_err() {
         return hold(
@@ -342,7 +365,31 @@ pub async fn sync_once(request: SyncRequest<'_>) -> SyncOutcome {
             return rejected(revision.unwrap_or(0), detail, etag, revision);
         }
     }
-    applied(revision.unwrap_or(0), etag, revision)
+    SyncOutcome {
+        fleet_body: raw,
+        ..applied(revision.unwrap_or(0), etag, revision)
+    }
+}
+
+/// Checks a fleet document's hosts again and rewrites the file only when the
+/// set of targets that may be called has changed. agentgateway picks the new
+/// file up through its file watch.
+pub async fn recheck_fleet(config_path: &Path, raw: &str) -> Result<(), &'static str> {
+    let (filtered, dropped) = egress::drop_private_targets(raw).await?;
+    if config::write_if_changed(config_path, &filtered)
+        .map_err(|_| "config file could not be written")?
+    {
+        log_dropped(dropped);
+    }
+    Ok(())
+}
+
+fn log_dropped(dropped: usize) {
+    if dropped > 0 {
+        eprintln!(
+            "fizz-agent: left out {dropped} upstream(s) that resolve to a non-public address"
+        );
+    }
 }
 
 pub async fn report_status(
@@ -410,6 +457,7 @@ fn applied(revision: i64, etag: Option<String>, stored: Option<i64>) -> SyncOutc
             status: "applied",
             detail: None,
         }),
+        fleet_body: None,
     }
 }
 
@@ -428,6 +476,7 @@ fn rejected(
             status: "rejected",
             detail: Some(detail),
         }),
+        fleet_body: None,
     }
 }
 
@@ -437,6 +486,7 @@ fn hold(detail: &'static str, etag: Option<&str>, revision: Option<i64>) -> Sync
         etag: etag.map(str::to_string),
         revision,
         report: None,
+        fleet_body: None,
     }
 }
 
@@ -532,7 +582,11 @@ mod tests {
     use uuid::Uuid;
 
     fn sample_yaml(revision: i64) -> String {
-        let spec = GatewaySpec {
+        render_yaml(&sample_spec(revision)).unwrap()
+    }
+
+    fn sample_spec(revision: i64) -> GatewaySpec {
+        GatewaySpec {
             gateway_id: Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
             workspace_id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
             mode: Mode::Shared,
@@ -553,8 +607,7 @@ mod tests {
                 auth_kind: "key".to_string(),
                 credential: Some("upstream-token-sample".to_string()),
             }],
-        };
-        render_yaml(&spec).unwrap()
+        }
     }
 
     #[test]
@@ -687,6 +740,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fleet_pull_leaves_out_upstreams_on_private_addresses() {
+        let token = format!("{FLEET_PREFIX}{}", "ef".repeat(32));
+        let mut spec = sample_spec(1);
+        spec.public_url = "https://gw.example.com/g/one".to_string();
+        spec.credential_mode = CredentialMode::Omit;
+        let public = ServerSpec {
+            name: "public".to_string(),
+            url_or_cmd: "https://8.8.8.8/mcp".to_string(),
+            ..spec.servers[0].clone()
+        };
+        let admin = ServerSpec {
+            name: "admin".to_string(),
+            url_or_cmd: "http://127.0.0.1:15000/config_dump".to_string(),
+            ..spec.servers[0].clone()
+        };
+        spec.servers = vec![public, admin];
+        let good = config::render_fleet_yaml(&[spec], 3000).unwrap().yaml;
+        let state = Arc::new(Fake {
+            token: token.clone(),
+            good,
+            hits: AtomicUsize::new(0),
+            bad: Mutex::new(false),
+            reports: Mutex::new(Vec::new()),
+        });
+        let app = Router::new()
+            .route("/api/gateway/agent/fleet", get(config))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let dir = std::env::temp_dir().join(format!("fizz-agent-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.yaml");
+        let client = http_client().unwrap();
+        let outcome = sync_once(SyncRequest {
+            client: &client,
+            origin: &origin,
+            token: &token,
+            config_path: &path,
+            admin_url: None,
+            etag: None,
+            revision: None,
+            fleet: true,
+            listen_port: None,
+            public_upstreams_only: true,
+        })
+        .await;
+        assert!(matches!(outcome.kind, SyncKind::Applied { revision: 1 }));
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("8.8.8.8"));
+        assert!(!written.contains("config_dump"));
+        let raw = outcome.fleet_body.unwrap();
+        assert!(raw.contains("config_dump"));
+        fs::write(&path, &raw).unwrap();
+        recheck_fleet(&path, &raw).await.unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("config_dump"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn pull_swaps_a_good_config_and_keeps_it_when_the_next_one_is_bad() {
         let token = format!("{TOKEN_PREFIX}{}", "cd".repeat(32));
         let good = sample_yaml(1);
@@ -720,6 +835,7 @@ mod tests {
             revision: None,
             fleet: false,
             listen_port: None,
+            public_upstreams_only: true,
         })
         .await;
         assert!(matches!(first.kind, SyncKind::Applied { revision: 1 }));
@@ -736,6 +852,7 @@ mod tests {
             revision: Some(1),
             fleet: false,
             listen_port: None,
+            public_upstreams_only: true,
         })
         .await;
         assert!(matches!(second.kind, SyncKind::NotModified));
@@ -750,6 +867,7 @@ mod tests {
             revision: Some(1),
             fleet: false,
             listen_port: None,
+            public_upstreams_only: true,
         })
         .await;
         match third.kind {
