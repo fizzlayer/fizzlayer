@@ -4,6 +4,7 @@
 pub mod config;
 pub mod error;
 pub mod jwt;
+pub mod net;
 pub mod pin;
 pub mod policy;
 pub mod sample_defs;
