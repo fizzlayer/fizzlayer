@@ -66,17 +66,18 @@ async fn run() -> GatewayResult<()> {
     match args.next().as_deref() {
         Some("ready") => {
             let addr = format!("127.0.0.1:{port}");
-            match std::net::TcpStream::connect_timeout(
+            if std::net::TcpStream::connect_timeout(
                 &addr
                     .parse()
                     .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 1))),
                 Duration::from_secs(2),
-            ) {
-                Ok(_) => return Ok(()),
-                Err(_) => {
-                    eprintln!("fizz-control-mock: not ready");
-                    std::process::exit(1);
-                }
+            )
+            .is_ok()
+            {
+                return Ok(());
+            } else {
+                eprintln!("fizz-control-mock: not ready");
+                std::process::exit(1);
             }
         }
         Some("serve") | None => {}
