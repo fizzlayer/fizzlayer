@@ -165,6 +165,7 @@ pub fn render_yaml(spec: &GatewaySpec) -> GatewayResult<String> {
                     audiences: vec![spec.public_url.clone()],
                     jwks,
                 },
+                authorization: token_binding(spec),
                 mcp_guardrails: Guardrails {
                     processors: vec![Processor {
                         kind: "remote".to_string(),
@@ -367,6 +368,7 @@ fn fleet_route(spec: &GatewaySpec, path: &str) -> GatewayResult<FleetRoute> {
                 audiences: vec![spec.public_url.clone()],
                 jwks,
             }),
+            authorization: Some(token_binding(spec)),
             local_rate_limit: rate,
             mcp_guardrails: Some(Guardrails {
                 processors: vec![Processor {
@@ -403,6 +405,7 @@ fn health_route() -> FleetRoute {
         policies: FleetPolicies {
             cors: None,
             jwt_auth: None,
+            authorization: None,
             local_rate_limit: None,
             mcp_guardrails: None,
             direct_response: Some(DirectResponse {
@@ -411,6 +414,23 @@ fn health_route() -> FleetRoute {
             }),
         },
         backends: Vec::new(),
+    }
+}
+
+/// Every request on a gateway's route, whatever its MCP method, must carry a
+/// token minted for this gateway and its workspace. `jwtAuth` checks issuer,
+/// audience, and expiry; fizz-guard sees only the methods in `methods`.
+/// Tokens minted before the `gw` claim existed are accepted on their own
+/// workspace's gateways until they expire (30 days at most).
+fn token_binding(spec: &GatewaySpec) -> Authorization {
+    Authorization {
+        rules: vec![Rule {
+            require: format!(
+                "jwt.ws == '{workspace}' && (!has(jwt.gw) || jwt.gw == '{gateway}')",
+                workspace = spec.workspace_id,
+                gateway = spec.gateway_id,
+            ),
+        }],
     }
 }
 
@@ -676,8 +696,19 @@ struct Policies {
     cors: Cors,
     #[serde(rename = "jwtAuth")]
     jwt_auth: JwtAuth,
+    authorization: Authorization,
     #[serde(rename = "mcpGuardrails")]
     mcp_guardrails: Guardrails,
+}
+
+#[derive(Serialize)]
+struct Authorization {
+    rules: Vec<Rule>,
+}
+
+#[derive(Serialize)]
+struct Rule {
+    require: String,
 }
 
 #[derive(Serialize)]
@@ -816,6 +847,8 @@ struct FleetPolicies {
     cors: Option<Cors>,
     #[serde(rename = "jwtAuth", skip_serializing_if = "Option::is_none")]
     jwt_auth: Option<JwtAuth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authorization: Option<Authorization>,
     #[serde(rename = "localRateLimit", skip_serializing_if = "Option::is_none")]
     local_rate_limit: Option<Vec<RateLimit>>,
     #[serde(rename = "mcpGuardrails", skip_serializing_if = "Option::is_none")]
@@ -935,6 +968,13 @@ mod tests {
             Some("response")
         );
         assert_eq!(processor["metadata"]["sub"].as_str(), Some("jwt.sub"));
+        assert_eq!(
+            value["mcp"]["policies"]["authorization"]["rules"][0]["require"].as_str(),
+            Some(
+                "jwt.ws == '11111111-1111-4111-8111-111111111111' && \
+                 (!has(jwt.gw) || jwt.gw == '22222222-2222-4222-8222-222222222222')"
+            )
+        );
         assert_eq!(
             processor["metadata"]["gateway"].as_str(),
             Some("'22222222-2222-4222-8222-222222222222'")
@@ -1091,6 +1131,17 @@ mod tests {
         );
         assert!(!routes[2].to_string().contains(secret));
         assert_eq!(routes[2]["policies"]["jwtAuth"]["audiences"][0], url_b);
+        assert!(routes[0]["policies"]["authorization"].is_null());
+        for (route, gateway) in routes[1..].iter().zip([
+            "22222222-2222-4222-8222-222222222222",
+            "33333333-3333-4333-8333-333333333333",
+        ]) {
+            let rule = route["policies"]["authorization"]["rules"][0]["require"]
+                .as_str()
+                .unwrap();
+            assert!(rule.contains(&format!("jwt.gw == '{gateway}'")), "{rule}");
+            assert!(rule.starts_with("jwt.ws == '11111111-1111-4111-8111-111111111111'"));
+        }
 
         let mut omitted = first.clone();
         omitted.credential_mode = CredentialMode::Omit;

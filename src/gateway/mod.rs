@@ -595,9 +595,10 @@ async fn mint_token(
         .as_str()
         .and_then(|value| Uuid::parse_str(value).ok())
         .ok_or_else(unavailable)?;
+    let gateway_id = uuid_value(&minted["token"]["gateway_id"])?;
     let material = jwt::from_pem(&backend.signing_pem()?).map_err(|_| signing_bad())?;
     let token = material
-        .issue(&user.to_string(), workspace, audience, jti, ttl)
+        .issue(&user.to_string(), workspace, gateway_id, audience, jti, ttl)
         .map_err(|_| signing_bad())?;
     let mut body = minted;
     body["token"]["token"] = json!(token);
@@ -1719,6 +1720,7 @@ mod tests {
         let claims = jwt::read_claims(client, &pem, audience).unwrap();
         assert_eq!(claims.aud, audience);
         assert_eq!(claims.ws, minted["token"]["workspace_id"].as_str().unwrap());
+        assert_eq!(claims.gw.as_deref(), Some(gateway.as_str()));
         assert_eq!(claims.jti, minted["token"]["jti"].as_str().unwrap());
         let (status, headers, pulled) = call(
             &backend,
