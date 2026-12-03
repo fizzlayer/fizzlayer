@@ -4,6 +4,7 @@
 pub mod config;
 pub mod error;
 pub mod jwt;
+pub mod net;
 pub mod pin;
 pub mod policy;
 pub mod sample_defs;
@@ -13,6 +14,8 @@ pub mod toolpin;
 pub mod admin;
 #[cfg(feature = "guard")]
 pub mod agent;
+#[cfg(feature = "guard")]
+pub mod egress;
 #[cfg(feature = "guard")]
 pub mod memory;
 #[cfg(feature = "guard")]

@@ -78,14 +78,18 @@ async fn pull() -> GatewayResult<()> {
     let (mut etag, mut revision) = agent::load_cursor(&cursor_path);
     let mut delay = base;
     let mut reported: Option<(i64, &'static str)> = None;
+    // The fleet's last document as sent, so each poll re-resolves its hosts.
+    // Until one is held, the pull skips If-None-Match to get the body.
+    let mut fleet_body: Option<String> = None;
     loop {
+        let skip_etag = fleet && fleet_body.is_none();
         let outcome = agent::sync_once(SyncRequest {
             client: &client,
             origin: &origin,
             token: &token,
             config_path: &config_path,
             admin_url: admin.as_deref(),
-            etag: etag.as_deref(),
+            etag: if skip_etag { None } else { etag.as_deref() },
             revision,
             fleet,
             listen_port,
@@ -93,7 +97,13 @@ async fn pull() -> GatewayResult<()> {
         .await;
         let failed = matches!(outcome.kind, SyncKind::Hold { .. });
         match &outcome.kind {
-            SyncKind::NotModified => {}
+            SyncKind::NotModified => {
+                if let Some(raw) = &fleet_body {
+                    if let Err(detail) = agent::recheck_fleet(&config_path, raw).await {
+                        eprintln!("fizz-agent: {detail}");
+                    }
+                }
+            }
             SyncKind::Applied { revision: applied } => {
                 eprintln!("fizz-agent: applied revision {applied}");
             }
@@ -106,6 +116,9 @@ async fn pull() -> GatewayResult<()> {
             SyncKind::Hold { detail } => {
                 eprintln!("fizz-agent: {detail}");
             }
+        }
+        if outcome.fleet_body.is_some() {
+            fleet_body = outcome.fleet_body;
         }
         if !failed {
             etag = outcome.etag;
