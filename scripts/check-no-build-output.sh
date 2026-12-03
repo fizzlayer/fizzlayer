@@ -41,7 +41,7 @@ fi
 ALLOWLIST="$(
   cat <<'EOF'
 # Nothing is allowlisted.
-# public/fizz-demo.mp4 and public/og.png are media assets. They are not listed
+# public/fizz-logo-480.png and the fonts are media assets. They are not listed
 # here: they do not match a build path, a compiled extension, or an ELF,
 # Mach-O, or PE header.
 EOF

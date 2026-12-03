@@ -47,9 +47,8 @@ async fn pull() -> GatewayResult<()> {
     let config_path = PathBuf::from(
         env::var("FIZZ_CONFIG_OUT").unwrap_or_else(|_| "/config/config.yaml".to_string()),
     );
-    let cursor_path = env::var("FIZZ_AGENT_STATE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| sibling_cursor(&config_path));
+    let cursor_path =
+        env::var("FIZZ_AGENT_STATE").map_or_else(|_| sibling_cursor(&config_path), PathBuf::from);
     let admin = env::var("FIZZ_ADMIN_URL")
         .ok()
         .filter(|value| !value.trim().is_empty());
@@ -204,14 +203,12 @@ async fn shutdown() {
     let ctrl_c = tokio::signal::ctrl_c();
     #[cfg(unix)]
     {
-        let mut term =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(signal) => signal,
-                Err(_) => {
-                    let _ = ctrl_c.await;
-                    return;
-                }
-            };
+        let Ok(mut term) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        else {
+            let _ = ctrl_c.await;
+            return;
+        };
         tokio::select! {
             _ = ctrl_c => {}
             _ = term.recv() => {}
