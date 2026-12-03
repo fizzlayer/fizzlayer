@@ -393,7 +393,7 @@ async fn resolves_public(backend: &impl Backend, url: &str) -> bool {
         discover::HostedTarget::Address => true,
         discover::HostedTarget::Name(host, port) => {
             backend.resolve(&host, port).await.is_ok_and(|addrs| {
-                !addrs.is_empty() && addrs.iter().all(|addr| discover::public_ip(addr.ip()))
+                !addrs.is_empty() && addrs.iter().all(|addr| crate::net::public_ip(addr.ip()))
             })
         }
     }
