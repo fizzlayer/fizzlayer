@@ -2,6 +2,7 @@
 name = "fizz-gateway"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.94"
 license = "Apache-2.0"
 publish = false
 description = "Fizzlayer gateway config generator, client JWTs, and fizz-guard"
@@ -91,3 +92,36 @@ required-features = ["guard"]
 name = "fizz-hosted-probe"
 path = "src/bin/fizz-hosted-probe.rs"
 required-features = ["guard"]
+
+# Keep this table in sync with the root Cargo.toml, cli/Cargo.toml, and
+# supabase/compute/fizz-worker/Cargo.toml. The gateway does not compile
+# protocol.rs, but one lint set keeps review the same across packages.
+#
+# Levels are warn. The lint workflow passes `-D warnings`, so a warning fails CI.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+# Curated pedantic lints. The full pedantic group stays off: it is mostly
+# documentation nits and function-length limits. See CODE_QUALITY.md.
+map_unwrap_or = "warn"
+manual_let_else = "warn"
+unreadable_literal = "warn"
+explicit_iter_loop = "warn"
+explicit_into_iter_loop = "warn"
+redundant_closure_for_method_calls = "warn"
+unnested_or_patterns = "warn"
+uninlined_format_args = "warn"
+ignored_unit_patterns = "warn"
+format_collect = "warn"
+cloned_instead_of_copied = "warn"
+flat_map_option = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+manual_assert = "warn"
+manual_string_new = "warn"
+semicolon_if_nothing_returned = "warn"
+trivially_copy_pass_by_ref = "warn"
+match_same_arms = "warn"
+single_match_else = "warn"
