@@ -73,6 +73,9 @@ async fn pull() -> GatewayResult<()> {
         }
         Err(_) => None,
     };
+    // Hosted fleets only call public addresses. A local fleet test whose
+    // sample servers sit on a private Docker network opts out explicitly.
+    let public_upstreams_only = env::var("FIZZ_ALLOW_PRIVATE_UPSTREAMS").as_deref() != Ok("1");
     let base = Duration::from_secs(poll_secs()?);
     let client = agent::http_client()?;
     let (mut etag, mut revision) = agent::load_cursor(&cursor_path);
@@ -82,7 +85,7 @@ async fn pull() -> GatewayResult<()> {
     // Until one is held, the pull skips If-None-Match to get the body.
     let mut fleet_body: Option<String> = None;
     loop {
-        let skip_etag = fleet && fleet_body.is_none();
+        let skip_etag = fleet && public_upstreams_only && fleet_body.is_none();
         let outcome = agent::sync_once(SyncRequest {
             client: &client,
             origin: &origin,
@@ -93,6 +96,7 @@ async fn pull() -> GatewayResult<()> {
             revision,
             fleet,
             listen_port,
+            public_upstreams_only,
         })
         .await;
         let failed = matches!(outcome.kind, SyncKind::Hold { .. });

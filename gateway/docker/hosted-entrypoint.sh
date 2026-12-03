@@ -7,6 +7,8 @@ export FIZZ_LISTEN_PORT="$port"
 export FIZZ_CONFIG_OUT="${FIZZ_CONFIG_OUT:-/tmp/fizz-config.yaml}"
 export FIZZ_GUARD_LISTEN="${FIZZ_GUARD_LISTEN:-127.0.0.1:9001}"
 unset FIZZ_GUARD_ADMIN_TOKEN || true
+# Hosted gateways only call public addresses; the opt-out is for local tests.
+unset FIZZ_ALLOW_PRIVATE_UPSTREAMS || true
 
 fizz-guard serve &
 guard_pid=$!

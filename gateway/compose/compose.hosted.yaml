@@ -53,6 +53,8 @@ services:
       FIZZ_FLEET_TOKEN: ${FIZZ_FLEET_TOKEN}
       FIZZ_CONFIG_OUT: /config/config.yaml
       FIZZ_POLL_SECS: "1"
+      # The sample servers are on this compose network's private addresses.
+      FIZZ_ALLOW_PRIVATE_UPSTREAMS: "1"
     volumes:
       - config:/config
     depends_on:

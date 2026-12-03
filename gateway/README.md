@@ -69,6 +69,7 @@ Two ways to run the data plane. Do not run both writers against the same `config
 | `FIZZ_REGISTRATION_TOKEN` | The token itself, if you are not using the file. |
 | `FIZZ_CONFIG_OUT` | File agentgateway was started with (`-f`). Default `/config/config.yaml`. |
 | `FIZZ_POLL_SECS` | Delay between pulls. Default 5. Range 1–300. |
+| `FIZZ_ALLOW_PRIVATE_UPSTREAMS` | Fleet pulls only. Set to `1` to keep upstreams on private addresses, as the local fleet test does. The hosted image ignores it. |
 | `FIZZ_ADMIN_URL` | Optional origin of the proxy admin listener, such as `http://127.0.0.1:15000`. |
 | `FIZZ_AGENT_STATE` | Optional file for the last ETag. Default is `.fizz-agent-state` beside the config. |
 

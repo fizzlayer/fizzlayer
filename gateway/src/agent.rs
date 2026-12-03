@@ -249,6 +249,8 @@ pub struct SyncRequest<'a> {
     pub fleet: bool,
     /// When set, the bind port is rewritten to this value before the file is replaced.
     pub listen_port: Option<u16>,
+    /// Fleet only: leave out targets whose host resolves to a non-public address.
+    pub public_upstreams_only: bool,
 }
 
 pub async fn sync_once(request: SyncRequest<'_>) -> SyncOutcome {
@@ -324,8 +326,9 @@ pub async fn sync_once(request: SyncRequest<'_>) -> SyncOutcome {
     } {
         return rejected(revision.unwrap_or(0), detail, etag, revision);
     }
-    let raw = request.fleet.then(|| body.clone());
-    let body = if request.fleet {
+    let filter = request.fleet && request.public_upstreams_only;
+    let raw = filter.then(|| body.clone());
+    let body = if filter {
         match egress::drop_private_targets(&body).await {
             Ok((filtered, dropped)) => {
                 log_dropped(dropped);
@@ -783,6 +786,7 @@ mod tests {
             revision: None,
             fleet: true,
             listen_port: None,
+            public_upstreams_only: true,
         })
         .await;
         assert!(matches!(outcome.kind, SyncKind::Applied { revision: 1 }));
@@ -831,6 +835,7 @@ mod tests {
             revision: None,
             fleet: false,
             listen_port: None,
+            public_upstreams_only: true,
         })
         .await;
         assert!(matches!(first.kind, SyncKind::Applied { revision: 1 }));
@@ -847,6 +852,7 @@ mod tests {
             revision: Some(1),
             fleet: false,
             listen_port: None,
+            public_upstreams_only: true,
         })
         .await;
         assert!(matches!(second.kind, SyncKind::NotModified));
@@ -861,6 +867,7 @@ mod tests {
             revision: Some(1),
             fleet: false,
             listen_port: None,
+            public_upstreams_only: true,
         })
         .await;
         match third.kind {
