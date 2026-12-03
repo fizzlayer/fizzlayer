@@ -34,11 +34,20 @@ use protocol::{
 };
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
-use tungstenite::{Error as WsError, Message, WebSocket};
+use tungstenite::{Error as WsError, Message, WebSocket, protocol::WebSocketConfig};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_HEADER: usize = 8 * 1024;
 const MAX_CONNECTIONS: usize = 512;
+/// Largest WebSocket message or frame a client may send. It matches the MQTT
+/// byte buffer below: one packet of `MAX_PACKET_BYTES` plus its fixed header.
+/// JSON frames are held to `MAX_PACKET_BYTES` after they arrive. Outgoing live
+/// frames are not limited by this.
+const MAX_WS_MESSAGE_BYTES: usize = protocol::MAX_PACKET_BYTES + 8;
+/// A new MQTT connection has this long to finish its CONNECT packet.
+const MQTT_CONNECT_WINDOW: Duration = Duration::from_secs(10);
+/// Longest silence allowed after CONNECT, also when keep-alive is 0 (off).
+const MQTT_MAX_SILENCE: Duration = Duration::from_secs(300);
 
 struct App {
     db: Option<Arc<Db>>,
@@ -301,7 +310,9 @@ fn accept_mqtt(listener: TcpListener, app: Arc<App>) {
         let app = Arc::clone(&app);
         thread::spawn(move || {
             let _guard = ConnectionGuard(&app);
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+            // A short read timeout lets the loop flush live frames and check
+            // its deadline while the client is quiet.
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
             let _ = mqtt_tcp(stream, &app);
         });
@@ -361,13 +372,26 @@ fn handle_http(mut stream: TcpStream, app: &App) -> std::io::Result<()> {
         .set_read_timeout(Some(Duration::from_millis(250)))
         .ok();
     stream.set_nodelay(true).ok();
-    let socket = WebSocket::from_raw_socket(stream, tungstenite::protocol::Role::Server, None);
+    let socket = WebSocket::from_raw_socket(
+        stream,
+        tungstenite::protocol::Role::Server,
+        Some(ws_config()),
+    );
     match route {
         HttpRoute::Mqtt => mqtt_ws(socket, app),
         HttpRoute::Stream => json_publish(socket, app, request.bearer),
         HttpRoute::Live => json_live(socket, app, request.bearer),
         HttpRoute::Health => Ok(()),
     }
+}
+
+/// Limits for every WebSocket this worker accepts. Without them tungstenite
+/// buffers up to 64 MiB per message before any credential is checked.
+fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(16 * 1024)
+        .max_message_size(Some(MAX_WS_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_WS_MESSAGE_BYTES))
 }
 
 struct RequestHead<'a> {
@@ -736,7 +760,11 @@ fn mqtt_tcp(mut stream: TcpStream, app: &App) -> std::io::Result<()> {
     let mut state: Option<MqttState> = None;
     let (tx, rx) = mpsc::sync_channel::<String>(64);
     let mut sub_id = None;
+    let mut heard = Instant::now();
     'read: loop {
+        if mqtt_timed_out(state.as_ref(), heard, Instant::now()) {
+            break;
+        }
         while let Ok(frame) = rx.try_recv() {
             if let Some(state) = &state
                 && let Principal::Device { sensor_id }
@@ -799,6 +827,9 @@ fn mqtt_tcp(mut stream: TcpStream, app: &App) -> std::io::Result<()> {
             if !mqtt_packet(decoded, &mut stream, app, &db, &mut state, &tx, &mut sub_id)? {
                 break 'read;
             }
+            if state.is_some() {
+                heard = Instant::now();
+            }
         }
     }
     if let Some(id) = sub_id {
@@ -810,6 +841,23 @@ fn mqtt_tcp(mut stream: TcpStream, app: &App) -> std::io::Result<()> {
 struct MqttState {
     credential: String,
     principal: ResolvedPrincipal,
+    keep_alive: u16,
+}
+
+/// How long an MQTT client may stay silent. Before CONNECT the clock starts
+/// when the socket opens and nothing resets it. After CONNECT any control
+/// packet resets it, and the limit is one and a half keep-alive periods
+/// (MQTT 3.1.1, section 3.1.2.10), capped so a socket cannot idle forever.
+fn mqtt_silence_limit(state: Option<&MqttState>) -> Duration {
+    match state.map(|state| state.keep_alive) {
+        None => MQTT_CONNECT_WINDOW,
+        Some(0) => MQTT_MAX_SILENCE,
+        Some(secs) => (Duration::from_secs(u64::from(secs)) * 3 / 2).min(MQTT_MAX_SILENCE),
+    }
+}
+
+fn mqtt_timed_out(state: Option<&MqttState>, heard: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(heard) > mqtt_silence_limit(state)
 }
 
 fn mqtt_packet(
@@ -823,7 +871,10 @@ fn mqtt_packet(
 ) -> std::io::Result<bool> {
     match packet {
         Packet::Connect {
-            username, password, ..
+            username,
+            password,
+            keep_alive,
+            ..
         } => {
             let Some(password) = password else {
                 write_mqtt(stream, &Packet::Connack { code: 4 })?;
@@ -837,6 +888,7 @@ fn mqtt_packet(
                     *state = Some(MqttState {
                         credential: password,
                         principal,
+                        keep_alive,
                     });
                     write_mqtt(stream, &Packet::Connack { code: 0 })?;
                     Ok(true)
@@ -951,7 +1003,11 @@ fn mqtt_ws(mut socket: WebSocket<TcpStream>, app: &App) -> std::io::Result<()> {
     let Some(db) = app.db.clone() else {
         return Ok(());
     };
+    let mut heard = Instant::now();
     'read: loop {
+        if mqtt_timed_out(state.as_ref(), heard, Instant::now()) {
+            break;
+        }
         while let Ok(frame) = rx.try_recv() {
             deliver_ws_reading(&mut bridge, state.as_ref(), &frame);
         }
@@ -976,6 +1032,9 @@ fn mqtt_ws(mut socket: WebSocket<TcpStream>, app: &App) -> std::io::Result<()> {
             };
             if !mqtt_ws_packet(packet, &mut bridge, app, &db, &mut state, &tx, &mut sub_id)? {
                 break 'read;
+            }
+            if state.is_some() {
+                heard = Instant::now();
             }
         }
     }
@@ -1034,7 +1093,10 @@ fn mqtt_ws_packet(
 ) -> std::io::Result<bool> {
     match packet {
         Packet::Connect {
-            username, password, ..
+            username,
+            password,
+            keep_alive,
+            ..
         } => {
             let Some(password) = password else {
                 bridge.send(&Packet::Connack { code: 4 })?;
@@ -1048,6 +1110,7 @@ fn mqtt_ws_packet(
                     *state = Some(MqttState {
                         credential: password,
                         principal,
+                        keep_alive,
                     });
                     bridge.send(&Packet::Connack { code: 0 })?;
                     Ok(true)
@@ -1262,6 +1325,77 @@ mod tests {
             accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
+    }
+
+    fn session(keep_alive: u16) -> MqttState {
+        MqttState {
+            credential: String::new(),
+            principal: ResolvedPrincipal {
+                principal: Principal::Viewer { sensor_id: None },
+                customer_id: String::new(),
+            },
+            keep_alive,
+        }
+    }
+
+    #[test]
+    fn mqtt_silence_follows_connect_and_keep_alive() {
+        assert_eq!(mqtt_silence_limit(None), Duration::from_secs(10));
+        assert_eq!(
+            mqtt_silence_limit(Some(&session(30))),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            mqtt_silence_limit(Some(&session(1))),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(mqtt_silence_limit(Some(&session(0))), MQTT_MAX_SILENCE);
+        assert_eq!(
+            mqtt_silence_limit(Some(&session(u16::MAX))),
+            MQTT_MAX_SILENCE
+        );
+    }
+
+    #[test]
+    fn a_silent_mqtt_socket_times_out() {
+        let heard = Instant::now();
+        let later = |secs| heard + Duration::from_secs(secs);
+        assert!(!mqtt_timed_out(None, heard, later(10)));
+        assert!(mqtt_timed_out(None, heard, later(11)));
+        let state = session(60);
+        assert!(!mqtt_timed_out(Some(&state), heard, later(90)));
+        assert!(mqtt_timed_out(Some(&state), heard, later(91)));
+        // A clock that reads earlier than `heard` is not a timeout.
+        assert!(!mqtt_timed_out(None, later(5), heard));
+    }
+
+    /// A masked binary frame from a client, as a server reads it.
+    fn client_frame(len: usize) -> Vec<u8> {
+        let mut frame = vec![0x82, 0xFE];
+        frame.extend_from_slice(&u16::try_from(len).unwrap().to_be_bytes());
+        frame.extend_from_slice(&[0; 4]);
+        frame.extend(std::iter::repeat_n(b'x', len));
+        frame
+    }
+
+    fn read_one_frame(len: usize) -> tungstenite::Result<Message> {
+        let stream = std::io::Cursor::new(client_frame(len));
+        let mut socket = WebSocket::from_raw_socket(
+            stream,
+            tungstenite::protocol::Role::Server,
+            Some(ws_config()),
+        );
+        socket.read()
+    }
+
+    #[test]
+    fn websocket_messages_are_capped_at_the_packet_size() {
+        let fits = read_one_frame(MAX_WS_MESSAGE_BYTES).unwrap();
+        assert_eq!(fits.len(), MAX_WS_MESSAGE_BYTES);
+        assert!(matches!(
+            read_one_frame(MAX_WS_MESSAGE_BYTES + 1),
+            Err(WsError::Capacity(_))
+        ));
     }
 
     #[test]
