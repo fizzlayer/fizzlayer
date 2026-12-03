@@ -862,8 +862,16 @@ async fn fleet_config(
         .into_response();
     }
     match render_fleet_yaml(&specs, 3000) {
-        Ok(yaml) => yaml_response(yaml, &etag, revision),
-        Err(_) => ApiError::new(
+        Ok(render) if specs.is_empty() || render.skipped.len() < specs.len() => {
+            for skipped in &render.skipped {
+                eprintln!(
+                    "fizz-gateway: left gateway {} out of the fleet config: {}",
+                    skipped.gateway_id, skipped.reason
+                );
+            }
+            yaml_response(render.yaml, &etag, revision)
+        }
+        _ => ApiError::new(
             503,
             "unavailable",
             "The hosted fleet config could not be rendered.",

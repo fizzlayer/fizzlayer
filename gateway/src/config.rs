@@ -214,30 +214,77 @@ pub fn render_yaml(spec: &GatewaySpec) -> GatewayResult<String> {
     Ok(format!("{header}{body}"))
 }
 
+/// A fleet document and the gateways it left out.
+#[derive(Debug)]
+pub struct FleetRender {
+    pub yaml: String,
+    pub skipped: Vec<SkippedGateway>,
+}
+
+/// A gateway that could not be routed. The rest of the fleet is still rendered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedGateway {
+    pub gateway_id: Uuid,
+    pub reason: String,
+}
+
 /// One agentgateway process, one route per shared gateway.
 ///
 /// Each route matches the path of that gateway's public URL, checks `jwtAuth`
 /// against that URL as the audience, and attaches only that gateway's targets.
-/// stdio targets are rejected. A path that two gateways would share is rejected
-/// so the last good file stays in place.
-pub fn render_fleet_yaml(specs: &[GatewaySpec], listen_port: u16) -> GatewayResult<String> {
+/// A gateway that cannot be routed (not shared, an unusable URL, a stdio or
+/// otherwise unusable server) is skipped and reported, so one bad row does not
+/// hold back every other gateway's config. When two gateways resolve to the
+/// same path, the one whose canonical `/w/<id>/mcp` path it is keeps it and the
+/// others are skipped; if none owns it, all of them are.
+pub fn render_fleet_yaml(specs: &[GatewaySpec], listen_port: u16) -> GatewayResult<FleetRender> {
     if !(1..=65535).contains(&listen_port) {
         return Err(GatewayError::message("fleet listen port is not usable"));
     }
-    let mut seen = BTreeMap::<String, Uuid>::new();
+    let mut skipped = Vec::new();
+    let mut claims = BTreeMap::<String, Vec<(&GatewaySpec, bool)>>::new();
+    for spec in specs {
+        let path = if spec.mode == Mode::Shared {
+            fleet_path(&spec.public_url)
+        } else {
+            Err(GatewayError::message(
+                "fleet config only includes shared gateways",
+            ))
+        };
+        match path {
+            Ok(path) => {
+                let owns = path == format!("/w/{}/mcp", spec.gateway_id);
+                claims.entry(path).or_default().push((spec, owns));
+            }
+            Err(err) => skipped.push(skip(spec, &err)),
+        }
+    }
     let mut routes = Vec::with_capacity(specs.len().saturating_add(1));
     routes.push(health_route());
-    for spec in specs {
-        if spec.mode != Mode::Shared {
-            return Err(GatewayError::message(
-                "fleet config only includes shared gateways",
-            ));
+    let mut rendered = Vec::with_capacity(specs.len());
+    for (path, claimants) in &claims {
+        let owner = if claimants.len() == 1 {
+            Some(claimants[0].0)
+        } else {
+            claimants
+                .iter()
+                .find(|(_, owns)| *owns)
+                .map(|(spec, _)| *spec)
+        };
+        for (spec, _) in claimants {
+            if owner.is_some_and(|owner| owner.gateway_id == spec.gateway_id) {
+                match fleet_route(spec, path) {
+                    Ok(route) => {
+                        routes.push(route);
+                        rendered.push(*spec);
+                    }
+                    Err(err) => skipped.push(skip(spec, &err)),
+                }
+            } else {
+                let err = GatewayError::message("fleet config has a duplicate path");
+                skipped.push(skip(spec, &err));
+            }
         }
-        let path = fleet_path(&spec.public_url)?;
-        if seen.insert(path.clone(), spec.gateway_id).is_some() {
-            return Err(GatewayError::message("fleet config has a duplicate path"));
-        }
-        routes.push(fleet_route(spec, &path)?);
     }
     let document = FleetDocument {
         config: StaticConfig {
@@ -256,7 +303,7 @@ pub fn render_fleet_yaml(specs: &[GatewaySpec], listen_port: u16) -> GatewayResu
     if body.contains("PRIVATE KEY") || body.contains("BEGIN ") {
         return Err(GatewayError::message("config encoding failed"));
     }
-    for spec in specs {
+    for spec in &rendered {
         if spec.credential_mode == CredentialMode::Embed {
             continue;
         }
@@ -275,9 +322,19 @@ pub fn render_fleet_yaml(specs: &[GatewaySpec], listen_port: u16) -> GatewayResu
          # fleet_gateways: {count}\n",
         version = pin::version(),
         image = pin::image_ref(),
-        count = specs.len(),
+        count = rendered.len(),
     );
-    Ok(format!("{header}{body}"))
+    Ok(FleetRender {
+        yaml: format!("{header}{body}"),
+        skipped,
+    })
+}
+
+fn skip(spec: &GatewaySpec, err: &GatewayError) -> SkippedGateway {
+    SkippedGateway {
+        gateway_id: spec.gateway_id,
+        reason: err.to_string(),
+    }
 }
 
 /// Replace the single bind port after a fleet document has been validated.
@@ -1095,7 +1152,9 @@ mod tests {
             vec![second_server],
             120,
         );
-        let yaml = render_fleet_yaml(&[first.clone(), second], 3000).unwrap();
+        let render = render_fleet_yaml(&[first.clone(), second], 3000).unwrap();
+        assert!(render.skipped.is_empty());
+        let yaml = render.yaml;
         assert!(!yaml.contains("stdio"));
         assert!(yaml.contains(secret));
         let value: serde_json::Value = serde_saphyr::from_str(&yaml).unwrap();
@@ -1145,7 +1204,7 @@ mod tests {
 
         let mut omitted = first.clone();
         omitted.credential_mode = CredentialMode::Omit;
-        let redacted = render_fleet_yaml(&[omitted], 3000).unwrap();
+        let redacted = render_fleet_yaml(&[omitted], 3000).unwrap().yaml;
         assert!(!redacted.contains(secret));
 
         let stdio = ServerSpec {
@@ -1162,18 +1221,64 @@ mod tests {
             vec![stdio],
             30,
         );
-        let err = render_fleet_yaml(&[bad], 3000).unwrap_err();
-        assert!(err.to_string().contains("stdio"));
-        assert!(!err.to_string().contains("uvx"));
+        let render = render_fleet_yaml(&[bad], 3000).unwrap();
+        assert_eq!(render.skipped.len(), 1);
+        assert!(render.skipped[0].reason.contains("stdio"));
+        assert!(!render.skipped[0].reason.contains("uvx"));
+        assert!(!render.yaml.contains("uvx"));
+        assert!(render.yaml.contains("fleet_gateways: 0"));
+    }
 
-        let clash = fleet_spec(
-            "33333333-3333-4333-8333-333333333333",
-            url_a,
+    #[test]
+    fn fleet_skips_a_bad_gateway_and_keeps_the_rest() {
+        let id_a = "22222222-2222-4222-8222-222222222222";
+        let id_b = "33333333-3333-4333-8333-333333333333";
+        let id_c = "44444444-4444-4444-8444-444444444444";
+        let url_a = format!("https://gw.fizzlayer.com/w/{id_a}/mcp");
+        let url_b = format!("https://gw.fizzlayer.com/w/{id_b}/mcp");
+        let owner = fleet_spec(id_a, &url_a, vec![http_server()], 30);
+        let claimant = fleet_spec(id_c, &url_a, vec![http_server()], 30);
+        let healthy = fleet_spec(id_b, &url_b, vec![http_server()], 30);
+        let mut dedicated = fleet_spec(id_c, "https://c.example/mcp", vec![http_server()], 30);
+        dedicated.mode = Mode::Dedicated;
+        let render =
+            render_fleet_yaml(&[claimant, healthy.clone(), owner, dedicated], 3000).unwrap();
+        let value: serde_json::Value = serde_saphyr::from_str(&render.yaml).unwrap();
+        let routes = value["binds"][0]["listeners"][0]["routes"]
+            .as_array()
+            .unwrap();
+        assert_eq!(routes.len(), 3);
+        assert_eq!(routes[1]["policies"]["jwtAuth"]["audiences"][0], url_a);
+        assert!(routes[1].to_string().contains(id_a));
+        assert!(!routes[1].to_string().contains(id_c));
+        assert_eq!(routes[2]["policies"]["jwtAuth"]["audiences"][0], url_b);
+        let skipped: Vec<_> = render.skipped.iter().map(|s| s.gateway_id).collect();
+        assert_eq!(skipped, vec![Uuid::parse_str(id_c).unwrap(); 2]);
+        assert!(
+            render
+                .skipped
+                .iter()
+                .any(|s| s.reason.contains("duplicate"))
+        );
+        assert!(render.skipped.iter().any(|s| s.reason.contains("shared")));
+
+        // No claimant owns a non-canonical path, so none of them gets it.
+        let one = fleet_spec(
+            id_a,
+            "https://x.example/custom/mcp",
             vec![http_server()],
             30,
         );
-        let err = render_fleet_yaml(&[first, clash], 3000).unwrap_err();
-        assert!(err.to_string().contains("duplicate"));
+        let two = fleet_spec(
+            id_c,
+            "https://y.example/custom/mcp",
+            vec![http_server()],
+            30,
+        );
+        let render = render_fleet_yaml(&[one, two, healthy], 3000).unwrap();
+        assert_eq!(render.skipped.len(), 2);
+        assert!(!render.yaml.contains("/custom/mcp"));
+        assert!(render.yaml.contains(&url_b));
     }
 
     #[test]
@@ -1213,7 +1318,8 @@ mod tests {
             )],
             3000,
         )
-        .unwrap();
+        .unwrap()
+        .yaml;
         let fleet_path = dir.join("fleet.yaml");
         fs::write(&fleet_path, fleet).unwrap();
         let fleet_out = std::process::Command::new(&bin)
