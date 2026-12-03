@@ -5,6 +5,7 @@
 
 import api
 import browser
+import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
@@ -25,6 +26,10 @@ pub type Mode {
   SignIn
   Forgot
   Reset(token: String)
+  /// A link from a Supabase email, waiting for the person to confirm that
+  /// `email` is the account they meant to open. A link can carry anyone's
+  /// token, so it never signs in without a click.
+  ConfirmLink(token: String, email: String)
   /// After an email goes out. `resend` is the `/api/auth` action that sends
   /// it again.
   CheckEmail(message: String, resend: String)
@@ -59,6 +64,7 @@ pub type Msg {
   ProviderClicked(String)
   PasskeyClicked
   ProvidersLoaded(#(Int, String))
+  LinkConfirmed
 }
 
 /// What the parent does after an update.
@@ -95,13 +101,7 @@ pub fn init(creating: Bool, fragment: Option(String)) -> #(Model, Effect(Msg)) {
   let #(model, first) = case token, kind, auth_error, link_error {
     "", _, "", False -> #(model, effect.none())
     "", _, "", True -> #(
-      Model(
-        ..model,
-        mode: SignIn,
-        notice: Problem(
-          "That link has expired or was already used. Request a new one.",
-        ),
-      ),
+      Model(..model, mode: SignIn, notice: Problem(expired_link)),
       clear_hash_effect(),
     )
     "", _, code, _ -> #(
@@ -112,10 +112,17 @@ pub fn init(creating: Bool, fragment: Option(String)) -> #(Model, Effect(Msg)) {
       Model(..model, mode: Reset(token)),
       clear_hash_effect(),
     )
-    token, _, _, _ -> #(
-      Model(..model, mode: SignIn, busy: True),
-      effect.batch([clear_hash_effect(), post(link_body(token, None))]),
-    )
+    token, _, _, _ ->
+      case token_email(token) {
+        Ok(email) -> #(
+          Model(..model, mode: ConfirmLink(token, email)),
+          clear_hash_effect(),
+        )
+        Error(_) -> #(
+          Model(..model, mode: SignIn, notice: Problem(expired_link)),
+          clear_hash_effect(),
+        )
+      }
   }
   #(model, effect.batch([first, load_providers()]))
 }
@@ -223,6 +230,42 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg), Outcome) {
     // If the list cannot load, keep both buttons: /api/auth still refuses
     // a provider that is turned off.
     ProvidersLoaded(_) -> #(model, effect.none(), Stay)
+    LinkConfirmed ->
+      case model.mode, model.busy {
+        ConfirmLink(token, _), False -> #(
+          Model(..model, busy: True, notice: Quiet),
+          post(link_body(token, None)),
+          Stay,
+        )
+        _, _ -> #(model, effect.none(), Stay)
+      }
+  }
+}
+
+const expired_link =
+  "That link has expired or was already used. Request a new one."
+
+/// The email claim of a Supabase access token, for the person to check before
+/// the link is used. `/api/auth` still verifies the token itself.
+pub fn token_email(token: String) -> Result(String, Nil) {
+  case string.split(token, on: ".") {
+    [_, payload, _] -> {
+      use bits <- result.try(bit_array.base64_url_decode(payload))
+      use text <- result.try(bit_array.to_string(bits))
+      let email_claim = {
+        use email <- decode.field("email", decode.string)
+        decode.success(email)
+      }
+      case json.parse(text, email_claim) {
+        Ok(email) ->
+          case api.valid_email(email) {
+            True -> Ok(email)
+            False -> Error(Nil)
+          }
+        Error(_) -> Error(Nil)
+      }
+    }
+    _ -> Error(Nil)
   }
 }
 
@@ -255,7 +298,7 @@ fn submit(model: Model) -> #(Model, Effect(Msg), Outcome) {
     SignIn -> Some(action_body("sign_in", email, model.password))
     Forgot -> Some(action_body("recover", email, ""))
     Reset(token) -> Some(link_body(token, Some(model.password)))
-    CheckEmail(..) -> None
+    CheckEmail(..) | ConfirmLink(..) -> None
   }
   case model.busy, check, body {
     True, _, _ | _, _, None -> #(model, effect.none(), Stay)
@@ -326,7 +369,7 @@ fn replied(
           effect.none(),
           Stay,
         )
-        "link_expired", Reset(_) -> #(
+        "link_expired", Reset(_) | "link_expired", ConfirmLink(..) -> #(
           Model(..done, mode: Forgot, notice: Problem(message_of(body))),
           effect.none(),
           Stay,
@@ -351,6 +394,7 @@ pub fn view(model: Model, locked: Bool) -> Element(Msg) {
     Forgot -> "Reset your password"
     Reset(_) -> "Choose a new password"
     CheckEmail(..) -> "Check your email"
+    ConfirmLink(..) -> "Continue to Fizzlayer"
   }
   ui.card([attribute.id("sign-in")], [
     html.h1([], [text(title)]),
@@ -370,7 +414,18 @@ pub fn view(model: Model, locked: Bool) -> Element(Msg) {
       Create -> ui.lead("Start free on the Hobbyist plan.")
       Forgot -> ui.lead("We'll email you a link to choose a new password.")
       CheckEmail(message, _) -> ui.lead(message)
-      SignIn | Reset(_) -> element.none()
+      ConfirmLink(_, email) ->
+        ui.lead(
+          "This link signs you in as "
+          <> email
+          <> ". Continue only if that's your account and you asked for the link.",
+        )
+      Reset(token) ->
+        case token_email(token) {
+          Ok(email) -> ui.lead("For " <> email <> ".")
+          Error(_) -> element.none()
+        }
+      SignIn -> element.none()
     },
     notice(model.notice),
     case model.mode {
@@ -387,6 +442,21 @@ pub fn view(model: Model, locked: Bool) -> Element(Msg) {
           ),
           ui.text_button([event.on_click(ModeChosen(SignIn))], [
             text("Back to sign in"),
+          ]),
+        ])
+      ConfirmLink(_, email) ->
+        ui.actions([
+          ui.button(
+            ui.Primary,
+            [
+              attribute.type_("button"),
+              attribute.disabled(disabled),
+              event.on_click(LinkConfirmed),
+            ],
+            [text("Continue as " <> email)],
+          ),
+          ui.text_button([event.on_click(ModeChosen(SignIn))], [
+            text("Not me"),
           ]),
         ])
       _ -> form(model, disabled)
