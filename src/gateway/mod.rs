@@ -274,6 +274,13 @@ async fn create_gateway(
             "Gateway mode must be shared, dedicated, or selfhost.",
         ));
     }
+    if body["mode"].as_str() == Some("shared") && !body["public_url"].is_null() {
+        return Err(ApiError::new(
+            400,
+            "invalid_request",
+            "A shared gateway's public_url is assigned by Fizzlayer. Leave public_url out.",
+        ));
+    }
     if let Some(url) = body["public_url"].as_str()
         && !limits::remote_url_ok(url)
     {
@@ -2056,6 +2063,54 @@ mod tests {
         .await;
         assert_eq!(status, 200, "{local}");
         assert_eq!(local["server"]["transport"], "stdio");
+    }
+
+    #[tokio::test]
+    async fn public_url_names_exactly_one_gateway() {
+        let (backend, _) = harness();
+        let create = |user: &'static str, body: Value| {
+            let backend = &backend;
+            async move {
+                let (status, _, out) = call(
+                    backend,
+                    "POST",
+                    "/api/gateway/gateways",
+                    Some(user),
+                    Some(body),
+                )
+                .await;
+                (status, out)
+            }
+        };
+        let (status, out) = create(
+            "user-a",
+            json!({"name": "home", "mode": "shared", "public_url": "https://example.com/mcp"}),
+        )
+        .await;
+        assert_eq!(status, 400, "{out}");
+        let (status, out) = create("user-a", json!({"name": "home", "mode": "shared"})).await;
+        assert_eq!(status, 200, "{out}");
+        let id = out["gateway"]["id"].as_str().unwrap();
+        let url = out["gateway"]["public_url"].as_str().unwrap().to_string();
+        assert_eq!(url, format!("https://gw.fizzlayer.com/w/{id}/mcp"));
+        let (status, out) = create(
+            "user-b",
+            json!({"name": "copy", "mode": "selfhost", "public_url": url}),
+        )
+        .await;
+        assert_eq!(status, 400, "{out}");
+        let (status, out) = create(
+            "user-b",
+            json!({"name": "copy", "mode": "selfhost", "public_url": "https://studio.gw.fizzlayer.com/mcp"}),
+        )
+        .await;
+        assert_eq!(status, 400, "{out}");
+        let own = json!({"name": "edge", "mode": "selfhost", "public_url": "https://mcp.example.org/mcp"});
+        let (status, out) = create("user-b", own.clone()).await;
+        assert_eq!(status, 200, "{out}");
+        let (status, out) = create("user-pro", own).await;
+        assert_eq!(status, 409, "{out}");
+        assert_eq!(out["error"]["code"], "url_taken");
     }
 
     #[tokio::test]
