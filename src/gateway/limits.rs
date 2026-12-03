@@ -123,6 +123,11 @@ pub fn map_code(code: &str, agent: bool) -> ApiError {
             "stdio_shared",
             "A shared gateway does not run stdio servers. Use a dedicated gateway, which is included on Pro.",
         ),
+        "upstream_not_public" => ApiError::new(
+            400,
+            "upstream_not_public",
+            "A shared gateway only reaches public https servers. Use the server's public https URL, or a dedicated or self-hosted gateway for servers on a private network.",
+        ),
         "dedicated_not_included" => ApiError::new(
             402,
             "dedicated_not_included",
