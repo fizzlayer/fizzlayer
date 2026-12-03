@@ -10,7 +10,7 @@ These are the documents this repo follows. They are not copied here.
 - [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html), the items named below. The `fizz` crate is an application library with binary entry points, not a crates.io API, so crate-level rustdoc and `missing_docs` are not required yet.
 - [The Rust style guide](https://doc.rust-lang.org/style-guide/), as implemented by stable `rustfmt`. `rustfmt.toml` records the stable options CI relies on. Nightly-only rustfmt options are not used.
 - [Clippy's lint groups](https://doc.rust-lang.org/clippy/lints.html). `clippy::all` is on (correctness, suspicious, style, complexity, perf). A curated set of pedantic lints is on. `restriction` and `nursery` are not enabled as groups. Clippy says not to enable `restriction` wholesale, and `nursery` lints are unfinished.
-- [Gleam's conventions, patterns, and anti-patterns](https://gleam.run/documentation/conventions-patterns-and-anti-patterns/). There is no Gleam in this repository. A future Gleam package follows that guide: `gleam format`, `gleam check` with warnings fixed, `Result` for fallible functions, no panics in library code, qualified imports for functions, and modules split by domain rather than by pattern (`controller` / `service` / `types`).
+- [Gleam's conventions, patterns, and anti-patterns](https://gleam.run/documentation/conventions-patterns-and-anti-patterns/). The Gleam SPA in `app/` follows that guide: `gleam format`, `gleam build --warnings-as-errors`, `Result` for fallible functions, no panics in library code, qualified imports for functions, and modules split by domain rather than by pattern (`controller` / `service` / `types`).
 
 ## Layout
 
@@ -102,6 +102,7 @@ Turn these on in a follow-up once the code matches them. Allowing them globally 
 
 ## Other languages
 
+- Gleam: the Gleam SPA workflow (`.github/workflows/gleam.yml`) runs `gleam format --check`, `gleam build --warnings-as-errors`, and `gleam test` in `app/`, then builds the SPA.
 - Shell: `shellcheck` on the scripts listed above. `public/install.sh` is POSIX `sh`.
 - JavaScript: `node --check` in the security workflow. There is no package manifest and no ESLint yet.
 - Python: Home Assistant's hassfest workflow covers the integration. Ruff is not in CI. The M5Stick firmware is MicroPython; don't apply CPython pyupgrade rules to it.
