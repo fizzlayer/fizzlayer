@@ -80,7 +80,7 @@ The `no-build-output` job runs that script on every pull request and every push 
 
 Lint levels in the four `Cargo.toml` files are `warn`. CI passes `-D warnings`, so a warning fails the build. Keep the four `[lints]` tables in sync. The gateway's Clippy step needs `protoc` (`protobuf-compiler`) for the `guard` feature.
 
-`cargo test` and `cargo audit` stay in the security workflow. `cargo deny` checks advisories, licenses, bans, and sources on every pull request (`deny.toml`). Duplicate crate versions warn and do not fail the build. Version requirements must not be `*`. Dependencies come from crates.io only.
+`cargo test` and `cargo audit` stay in the security workflow. It tests the root, CLI, and worker packages and audits all four lockfiles. The gateway's tests run in the gateway workflow (`.github/workflows/gateway.yml`), which fetches the pinned `agentgateway` binary they need. `cargo deny` checks advisories, licenses, bans, and sources on every pull request (`deny.toml`). Duplicate crate versions warn and do not fail the build. Version requirements must not be `*`. Dependencies come from crates.io only.
 
 Rust 1.94.0 is the minimum supported compiler. It matches `deploy/Dockerfile.api`, `supabase/compute/fizz-worker/Dockerfile`, and `rust-toolchain.toml`. Vercel builds with a compiler that rejects standard-library APIs newer than that, such as `Option::map_or_default`. CI installs 1.94.0 for formatting, Clippy, and tests, and each package sets `rust-version` to 1.94. The gateway images in `gateway/docker/` build with a newer compiler, but the Vercel API links `fizz-gateway`, so CI lints and tests the gateway on 1.94.0 too. Do not use syntax or library items that 1.94.0 cannot build.
 
