@@ -2,12 +2,14 @@
 //! through the same actions the SQL function implements.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::customer::ApiError;
+use crate::gateway::discover::{HostedTarget, hosted_target};
 use crate::gateway::limits::{self, plan};
 use crate::gateway::store::Backend;
 
@@ -261,6 +263,20 @@ impl Backend for Memory {
     fn fleet_token(&self) -> Option<String> {
         Some(format!("fizz_fleet_{}", "ab".repeat(32)))
     }
+
+    /// Fixed answers, so tests never touch DNS. `private.example` points
+    /// inside, `mixed.example` has one public and one private address, and
+    /// unknown names do not resolve.
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, ApiError> {
+        let public = SocketAddr::from(([93, 184, 215, 14], port));
+        let private = SocketAddr::from(([10, 0, 0, 5], port));
+        match host {
+            "private.example" => Ok(vec![private]),
+            "mixed.example" => Ok(vec![public, private]),
+            _ if host == "example.com" || host.ends_with(".example") => Ok(vec![public]),
+            _ => Err(ApiError::new(502, "upstream_unreachable", "No such host.")),
+        }
+    }
 }
 
 impl State {
@@ -508,6 +524,13 @@ impl State {
         }
         if transport == "stdio" && mode == "shared" {
             return json!({"error": "stdio_shared"});
+        }
+        if mode == "shared"
+            && transport != "stdio"
+            && (hosted_target(url) == HostedTarget::Refused
+                || payload["resolves_public"] != json!(true))
+        {
+            return json!({"error": "upstream_not_public"});
         }
         let count = self
             .servers

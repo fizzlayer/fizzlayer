@@ -1,13 +1,14 @@
 //! Service-role calls into `public.fizz_gateway`. The browser never sees this client.
 
 use std::env;
+use std::net::SocketAddr;
 
 use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::customer::ApiError;
-use crate::gateway::crypto;
+use crate::gateway::{crypto, discover};
 use crate::store::Supabase;
 
 pub trait Backend: Send + Sync {
@@ -29,6 +30,9 @@ pub trait Backend: Send + Sync {
     fn jwks_url(&self, origin: &str) -> String;
 
     fn fleet_token(&self) -> Option<String>;
+
+    /// The addresses an upstream host name resolves to now.
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, ApiError>;
 }
 
 pub struct Live;
@@ -130,6 +134,10 @@ impl Backend for Live {
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| crypto::fleet_token_ok(value))
+    }
+
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, ApiError> {
+        discover::lookup(host, port).await
     }
 }
 

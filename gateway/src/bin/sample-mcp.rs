@@ -42,17 +42,18 @@ async fn main() {
     match args.next().as_deref() {
         Some("ready") => {
             let addr = format!("127.0.0.1:{port}");
-            match std::net::TcpStream::connect_timeout(
+            if std::net::TcpStream::connect_timeout(
                 &addr
                     .parse()
                     .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 1))),
                 Duration::from_secs(2),
-            ) {
-                Ok(_) => std::process::exit(0),
-                Err(_) => {
-                    eprintln!("sample-mcp: not ready");
-                    std::process::exit(1);
-                }
+            )
+            .is_ok()
+            {
+                std::process::exit(0)
+            } else {
+                eprintln!("sample-mcp: not ready");
+                std::process::exit(1);
             }
         }
         Some("serve") | None => {}
@@ -64,8 +65,10 @@ async fn main() {
     let note = catalog()
         .into_iter()
         .find(|tool| tool.name == "note")
-        .map(|tool| tool.description.to_string())
-        .unwrap_or_else(|| "Leave a note.".to_string());
+        .map_or_else(
+            || "Leave a note.".to_string(),
+            |tool| tool.description.to_string(),
+        );
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/calls", get(calls))
@@ -95,7 +98,7 @@ async fn set_note(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Respo
     };
     if description.is_empty()
         || description.chars().count() > 200
-        || description.chars().any(|ch| ch.is_control())
+        || description.chars().any(char::is_control)
     {
         return StatusCode::BAD_REQUEST.into_response();
     }

@@ -12,7 +12,7 @@
 //! and time and size are capped. Server text is third-party input: names must
 //! be valid tool names and descriptions are cut and cleaned.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use reqwest::Url;
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::customer::ApiError;
 use crate::gateway::limits;
+use crate::net::public_ip;
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_TOOLS: usize = 300;
@@ -295,18 +296,7 @@ async fn pinned_client(raw: &str) -> Result<(Url, reqwest::Client), ApiError> {
     }
     let host = url.host_str().ok_or_else(blocked_error)?.to_string();
     let port = url.port_or_known_default().ok_or_else(blocked_error)?;
-    let lookup = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_string();
-    let addrs: Vec<SocketAddr> = tokio::time::timeout(
-        Duration::from_secs(3),
-        tokio::net::lookup_host((lookup.as_str(), port)),
-    )
-    .await
-    .map_err(|_| unreachable_error())?
-    .map_err(|_| unreachable_error())?
-    .collect();
+    let addrs = lookup(&host, port).await?;
     if addrs.is_empty() || addrs.iter().any(|addr| !public_ip(addr.ip())) {
         return Err(blocked_error());
     }
@@ -325,48 +315,68 @@ async fn pinned_client(raw: &str) -> Result<(Url, reqwest::Client), ApiError> {
     Ok((url, client))
 }
 
-/// True for an address on the public internet. Loopback, private, link-local,
-/// carrier-grade NAT, documentation, benchmarking, multicast and reserved
-/// ranges are refused, including IPv4 written inside IPv6.
-pub fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => public_v4(v4),
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return public_v4(v4);
-            }
-            public_v6(v6)
-        }
+/// Every address `host` resolves to now, with a short timeout.
+pub async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, ApiError> {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    Ok(tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| unreachable_error())?
+    .map_err(|_| unreachable_error())?
+    .collect())
+}
+
+/// Where a shared gateway may send traffic. The hosted fleet is one process
+/// for every tenant inside Fizzlayer's network, so an upstream there must be a
+/// public https server. Dedicated and self-hosted gateways run
+/// on their owner's network and may reach private addresses.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostedTarget {
+    Refused,
+    /// A literal public address.
+    Address,
+    /// A name whose addresses still have to be checked.
+    Name(String, u16),
+}
+
+pub fn hosted_target(raw: &str) -> HostedTarget {
+    if !limits::remote_url_ok(raw) {
+        return HostedTarget::Refused;
+    }
+    let Ok(url) = Url::parse(raw) else {
+        return HostedTarget::Refused;
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return HostedTarget::Refused;
+    }
+    // The URL parser has already turned numeric hosts such as `127.1` or
+    // `0x7f000001` into dotted addresses.
+    let host = url.host_str().unwrap_or("");
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return if public_ip(ip) {
+            HostedTarget::Address
+        } else {
+            HostedTarget::Refused
+        };
+    }
+    match url.port_or_known_default() {
+        Some(port) if public_name(host) => HostedTarget::Name(host.to_string(), port),
+        _ => HostedTarget::Refused,
     }
 }
 
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(ip.is_unspecified()
-        || ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        || ip.is_documentation()
-        || a == 0
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 192 && b == 0 && c == 0)
-        || (a == 198 && (18..=19).contains(&b))
-        || a >= 240)
-}
-
-fn public_v6(ip: Ipv6Addr) -> bool {
-    let first = ip.segments()[0];
-    !(ip.is_unspecified()
-        || ip.is_loopback()
-        || ip.is_multicast()
-        || (first & 0xfe00) == 0xfc00
-        || (first & 0xffc0) == 0xfe80
-        || (first & 0xffc0) == 0xfec0
-        || first == 0x2001 && ip.segments()[1] == 0x0db8
-        || first == 0x0064 && ip.segments()[1] == 0xff9b
-        || ip.to_ipv4().is_some())
+/// Refuses names that can only mean a private host: one label, a trailing
+/// dot, `localhost`, and the special-use suffixes. The last label must start
+/// with a letter. Keep in step with `gateway.upstream_url_ok`.
+fn public_name(name: &str) -> bool {
+    let Some((_, last)) = name.rsplit_once('.') else {
+        return false;
+    };
+    last.starts_with(|c: char| c.is_ascii_lowercase())
+        && !matches!(last, "local" | "localhost" | "internal" | "localdomain")
 }
 
 #[derive(Default)]
@@ -526,33 +536,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_public_addresses_pass() {
-        for blocked in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "172.16.0.1",
-            "192.168.1.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "0.0.0.0",
-            "198.18.0.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "::1",
-            "::",
-            "fc00::1",
-            "fd12::1",
-            "fe80::1",
-            "::ffff:127.0.0.1",
-            "::ffff:10.0.0.1",
-            "2001:db8::1",
-            "64:ff9b::a00:1",
+    fn hosted_targets_are_public_https_only() {
+        for refused in [
+            "http://example.com/mcp",
+            "https://127.0.0.1:8443/mcp",
+            "https://127.1/mcp",
+            "https://0x7f000001/",
+            "https://2130706433/",
+            "https://[::1]/mcp",
+            "https://169.254.1.1/mcp",
+            "https://10.0.0.5/mcp",
+            "https://192.168.1.10/mcp",
+            "https://100.64.0.1/mcp",
+            "https://[fd00::1]/mcp",
+            "https://[fe80::1]/mcp",
+            "https://[::ffff:127.0.0.1]/mcp",
+            "https://[64:ff9b::a9fe:a9fe]/mcp",
+            "https://[2002:a00:5::1]/mcp",
+            "https://[2001:0:4136:e378::1]/mcp",
+            "https://localhost/mcp",
+            "https://localhost./mcp",
+            "https://intranet:8080/mcp",
+            "https://build-box/mcp",
+            "https://db.corp.internal/mcp",
+            "https://printer.local/mcp",
+            "https://api.example.com./mcp",
+            "https://user:pass@example.com/mcp",
         ] {
-            assert!(!public_ip(blocked.parse().unwrap()), "{blocked}");
+            assert_eq!(hosted_target(refused), HostedTarget::Refused, "{refused}");
         }
-        for open in ["1.1.1.1", "104.18.0.1", "2606:4700::1111", "::ffff:8.8.8.8"] {
-            assert!(public_ip(open.parse().unwrap()), "{open}");
-        }
+        assert_eq!(hosted_target("https://1.1.1.1/mcp"), HostedTarget::Address);
+        assert_eq!(
+            hosted_target("https://MCP.Example.com:8443/mcp"),
+            HostedTarget::Name("mcp.example.com".to_string(), 8443)
+        );
     }
 
     #[test]

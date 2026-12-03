@@ -17,6 +17,8 @@ use reqwest::{Client, StatusCode};
 use ring::hmac;
 use serde_json::{Value, json};
 
+use crate::net::public_ip;
+
 pub const SIGNATURE_HEADER: &str = "X-Fizzlayer-Signature";
 const TIMEOUT: Duration = Duration::from_secs(4);
 const RETRY_BACKOFF: Duration = Duration::from_millis(250);
@@ -77,39 +79,6 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// True for loopback, private, link-local, documentation, and other
-/// non-public addresses, including IPv4-mapped IPv6.
-pub fn ip_is_blocked(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, c, _] = v4.octets();
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || a == 0
-                || a >= 240
-                || (a == 100 && (64..=127).contains(&b))
-                || (a == 192 && b == 0 && c == 0)
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return ip_is_blocked(IpAddr::V4(v4));
-            }
-            let o = v6.octets();
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (o[0] & 0xfe) == 0xfc
-                || (o[0] == 0xfe && (o[1] & 0xc0) == 0x80)
-                || (o[0] == 0x20 && o[1] == 0x01 && o[2] == 0x0d && o[3] == 0xb8)
-        }
-    }
-}
-
 /// Accept a public HTTPS URL, or say why it is refused.
 /// A hostname still has to be resolved before the request is sent.
 pub fn webhook_target(raw: &str) -> Result<WebhookTarget, WebhookBlock> {
@@ -141,12 +110,12 @@ pub fn webhook_target(raw: &str) -> Result<WebhookTarget, WebhookBlock> {
             .and_then(|value| value.strip_suffix(']'))
             .ok_or(WebhookBlock::Host)?;
         let ip: IpAddr = inside.parse().map_err(|_| WebhookBlock::Address)?;
-        if ip_is_blocked(ip) {
+        if !public_ip(ip) {
             return Err(WebhookBlock::Address);
         }
         Some(ip)
     } else if let Ok(ip) = host.parse::<IpAddr>() {
-        if ip_is_blocked(ip) {
+        if !public_ip(ip) {
             return Err(WebhookBlock::Address);
         }
         Some(ip)
@@ -233,7 +202,7 @@ fn public_hostname(host: &str) -> bool {
 /// `Err` means DNS failed and the send can be retried.
 pub async fn public_address(target: &WebhookTarget) -> Result<Option<SocketAddr>, ()> {
     if let Some(ip) = target.literal_ip {
-        return Ok((!ip_is_blocked(ip)).then_some(SocketAddr::new(ip, target.port)));
+        return Ok(public_ip(ip).then_some(SocketAddr::new(ip, target.port)));
     }
     let addresses = tokio::net::lookup_host((target.host.as_str(), target.port))
         .await
@@ -242,7 +211,7 @@ pub async fn public_address(target: &WebhookTarget) -> Result<Option<SocketAddr>
     let mut saw = false;
     for address in addresses {
         saw = true;
-        if ip_is_blocked(address.ip()) {
+        if !public_ip(address.ip()) {
             return Ok(None);
         }
         if chosen.is_none() {
@@ -485,11 +454,5 @@ mod tests {
         assert!(webhook_target("https://172.15.0.1/hook").is_ok());
         assert!(webhook_target("https://172.32.0.1/hook").is_ok());
         assert!(webhook_target("https://[2001:4860:4860::8888]/hook").is_ok());
-        assert!(ip_is_blocked("127.0.0.1".parse().unwrap()));
-        assert!(ip_is_blocked("10.0.0.1".parse().unwrap()));
-        assert!(ip_is_blocked("192.168.0.1".parse().unwrap()));
-        assert!(ip_is_blocked("169.254.169.254".parse().unwrap()));
-        assert!(!ip_is_blocked("1.1.1.1".parse().unwrap()));
-        assert!(!ip_is_blocked("8.8.8.8".parse().unwrap()));
     }
 }
