@@ -377,13 +377,6 @@ pub fn link_outcome_and_body_test() {
   token |> should.equal("abc\"def")
 }
 
-pub fn github_provider_detection_test() {
-  api.github_enabled(200, "{\"providers\":[\"google\",\"github\"]}")
-  |> should.be_true
-  api.github_enabled(200, "{\"providers\":[\"google\"]}") |> should.be_false
-  api.github_enabled(503, "{}") |> should.be_false
-}
-
 pub fn email_shape_test() {
   api.valid_email("Ada@Example.com") |> should.be_true
   api.valid_email("  ada@example.com ") |> should.be_true

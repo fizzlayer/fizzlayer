@@ -386,24 +386,6 @@ pub fn section(
   )
 }
 
-pub fn feature_grid(children: List(Element(msg))) -> Element(msg) {
-  html.div([attribute.class("feature-grid")], children)
-}
-
-pub fn feature(
-  title: String,
-  body: String,
-  visual: Element(msg),
-) -> Element(msg) {
-  html.article([attribute.class("feature")], [
-    html.h3([], [text(title)]),
-    html.p([], [text(body)]),
-    html.div([attribute.class("feature-visual"), attribute.aria_hidden(True)], [
-      visual,
-    ]),
-  ])
-}
-
 /// Rows of a name on the left and a pill on the right.
 pub fn rows(items: List(#(Element(msg), Element(msg)))) -> Element(msg) {
   html.div(
@@ -465,16 +447,6 @@ pub fn split_card(
     html.h3([], [text(title)]),
     html.p([], [text(body)]),
     ..children
-  ])
-}
-
-/// A wide row that points to another product.
-pub fn band(title: String, body: String, link: Element(msg)) -> Element(msg) {
-  html.section([attribute.class("container")], [
-    html.div([attribute.class("band")], [
-      html.div([], [html.h2([], [text(title)]), html.p([], [text(body)])]),
-      link,
-    ]),
   ])
 }
 

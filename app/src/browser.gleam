@@ -42,11 +42,6 @@ pub fn create_client(_url: String, _key: String) -> Nil {
   Nil
 }
 
-@external(javascript, "./supabase_ffi.mjs", "page_origin")
-pub fn page_origin() -> String {
-  ""
-}
-
 @external(javascript, "./supabase_ffi.mjs", "strip_auth_params")
 pub fn strip_auth_params() -> Nil {
   Nil
