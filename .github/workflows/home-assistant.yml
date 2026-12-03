@@ -1,4 +1,4 @@
-# Validate the Home Assistant integration in custom_components/fizzlayer.
+# Validate and test the Home Assistant integration in custom_components/fizzlayer.
 # HACS treats this monorepo as one integration repository: hacs.json is at the
 # root and custom_components/ contains only fizzlayer.
 name: Home Assistant
@@ -21,7 +21,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: HACS validation
-        uses: hacs/action@main
+        uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa # main
         with:
           category: integration
           comment: "false"
@@ -32,4 +32,25 @@ jobs:
           ignore: license topics
 
       - name: Hassfest
-        uses: home-assistant/actions/hassfest@master
+        uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235 # master
+
+  # pytest for tests/homeassistant against the Home Assistant release that
+  # tests/homeassistant/requirements.txt pins.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: tests/homeassistant/requirements.txt
+
+      - name: Install test dependencies
+        run: python -m pip install -r tests/homeassistant/requirements.txt
+
+      - name: pytest
+        run: python -m pytest

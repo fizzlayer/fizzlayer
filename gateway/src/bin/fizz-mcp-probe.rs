@@ -45,7 +45,14 @@ async fn run() -> GatewayResult<()> {
     let jti = Uuid::new_v4();
     db.insert_token(spec.gateway_id, user_id, "e2e probe", jti, 3600)
         .await?;
-    let token = material.issue(&user_id.to_string(), workspace, &audience, jti, 3600)?;
+    let token = material.issue(
+        &user_id.to_string(),
+        workspace,
+        spec.gateway_id,
+        &audience,
+        jti,
+        3600,
+    )?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()

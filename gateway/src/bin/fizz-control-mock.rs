@@ -66,17 +66,18 @@ async fn run() -> GatewayResult<()> {
     match args.next().as_deref() {
         Some("ready") => {
             let addr = format!("127.0.0.1:{port}");
-            match std::net::TcpStream::connect_timeout(
+            if std::net::TcpStream::connect_timeout(
                 &addr
                     .parse()
                     .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 1))),
                 Duration::from_secs(2),
-            ) {
-                Ok(_) => return Ok(()),
-                Err(_) => {
-                    eprintln!("fizz-control-mock: not ready");
-                    std::process::exit(1);
-                }
+            )
+            .is_ok()
+            {
+                return Ok(());
+            } else {
+                eprintln!("fizz-control-mock: not ready");
+                std::process::exit(1);
             }
         }
         Some("serve") | None => {}
@@ -379,7 +380,7 @@ fn render_fleet_doc(
         credentials: CredentialMode::Refuse,
         servers: vec![server("sample", "http://sample-mcp:8080/mcp")],
     })?;
-    render_fleet_yaml(&[primary, other, limited], 3000)
+    render_fleet_yaml(&[primary, other, limited], 3000).map(|render| render.yaml)
 }
 
 fn render_fleet_redacted(public_url: &str, upstream_key: &str) -> GatewayResult<String> {
@@ -397,7 +398,7 @@ fn render_fleet_redacted(public_url: &str, upstream_key: &str) -> GatewayResult<
             upstream_key,
         )],
     })?;
-    render_fleet_yaml(&[primary], 3000)
+    render_fleet_yaml(&[primary], 3000).map(|render| render.yaml)
 }
 
 struct FleetRow<'a> {

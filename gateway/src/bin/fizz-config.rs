@@ -109,7 +109,14 @@ async fn issue_token(args: &[String]) -> GatewayResult<()> {
     let jti = Uuid::new_v4();
     db.insert_token(spec.gateway_id, user_id, &name, jti, ttl)
         .await?;
-    let token = material.issue(&user_id.to_string(), spec.workspace_id, &audience, jti, ttl)?;
+    let token = material.issue(
+        &user_id.to_string(),
+        spec.workspace_id,
+        spec.gateway_id,
+        &audience,
+        jti,
+        ttl,
+    )?;
     write_secret(&PathBuf::from(out), token.as_bytes())?;
     eprintln!("fizz-config: wrote token file");
     Ok(())
