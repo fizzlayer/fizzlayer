@@ -19,7 +19,7 @@ The same tags are also pushed to `ghcr.io/fizzlayer/fizzlayer-api` and `ghcr.io/
 - About **1 GB of free RAM**. An idle stack used about 140 MB. Give it **4 GB of free disk**. The images are a little over 1 GB, and Postgres grows with readings.
 - A browser on the same machine for the first account, or another computer that can reach port 8080.
 
-Nothing else is required to sign up and set up a gateway. With [Sensors turned on](#sensors-are-opt-in), nothing else is required to create a sensor and store readings either. Chat, voice, phone calls, and card checkout stay off until you add those keys.
+Nothing else is required to sign up and create a gateway. Storing a server's API key and minting client tokens also need two gateway keys, described in [Self-hosting the gateway](gateway/self-hosting.md#your-own-fizzlayer-with-gateways). That guide also covers running the gateway process itself. With [Sensors turned on](#sensors-are-opt-in), nothing else is required to create a sensor and store readings either. Chat, voice, phone calls, and card checkout stay off until you add those keys.
 
 ## Sensors are opt-in
 
