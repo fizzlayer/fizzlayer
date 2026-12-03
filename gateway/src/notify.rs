@@ -45,8 +45,8 @@ impl PhoneBudget {
 /// Approved plan caps. The SQL function is what production evaluates; this
 /// mirror is for tests and for reading a budget document.
 pub fn tier_cap(plan: &str) -> Option<i64> {
+    // Hobbyist and any plan this build does not know get no calls.
     match plan {
-        "hobbyist" => Some(0),
         "tinkerer" => Some(20),
         "pro" => Some(100),
         "enterprise" => None,
@@ -121,9 +121,8 @@ pub fn budget_from_json(value: &Value) -> PhoneBudget {
 
 fn allowed_flag(value: &Value, mirrored: bool) -> bool {
     match value.get("allowed").and_then(Value::as_bool) {
-        Some(false) => false,
         Some(true) => mirrored,
-        None => false,
+        Some(false) | None => false,
     }
 }
 

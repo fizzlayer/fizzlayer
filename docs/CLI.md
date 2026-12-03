@@ -2,6 +2,8 @@
 
 Connect a Raspberry Pi or Linux device to Fizzlayer, stream system health, and publish custom sensor readings. The executable is named `fizz`.
 
+`fizz` is for Sensors devices. The gateway's own tools, `fizz-agent`, `fizz-config`, and `fizz-guard`, are in [Gateway command-line tools](gateway/cli.md).
+
 ## Install
 
 On a supported Linux device:

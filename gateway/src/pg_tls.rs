@@ -114,10 +114,7 @@ fn prepare(url: &str) -> GatewayResult<Prepared> {
 
 fn normalize(url: &str) -> GatewayResult<(SslChoice, String)> {
     let params = sslmode_params(url)?;
-    let mode = params
-        .last()
-        .map(|(mode, _)| *mode)
-        .unwrap_or(SslChoice::Prefer);
+    let mode = params.last().map_or(SslChoice::Prefer, |(mode, _)| *mode);
     let mut rewritten = url.to_string();
     for (mode, span) in params.into_iter().rev() {
         if matches!(mode, SslChoice::VerifyCa | SslChoice::VerifyFull) {
@@ -706,9 +703,10 @@ mod tests {
         let Ok(url) = env::var("FIZZ_TEST_PLAIN_DATABASE_URL") else {
             return;
         };
-        if url.contains("sslmode") || url.contains('?') {
-            panic!("FIZZ_TEST_PLAIN_DATABASE_URL must be a postgres URL with no query");
-        }
+        assert!(
+            !url.contains("sslmode") && !url.contains('?'),
+            "FIZZ_TEST_PLAIN_DATABASE_URL must be a postgres URL with no query"
+        );
         let client = connect(&url).await.expect("prefer falls back to plaintext");
         let row = client.query_one("select 1", &[]).await.expect("select");
         let one: i32 = row.get(0);
@@ -728,9 +726,10 @@ mod tests {
         let Ok(url) = env::var("FIZZ_TEST_TLS_DATABASE_URL") else {
             return;
         };
-        if url.contains("sslmode") || url.contains('?') {
-            panic!("FIZZ_TEST_TLS_DATABASE_URL must be a postgres URL with no query");
-        }
+        assert!(
+            !url.contains("sslmode") && !url.contains('?'),
+            "FIZZ_TEST_TLS_DATABASE_URL must be a postgres URL with no query"
+        );
         let client = connect(&format!("{url}?sslmode=require"))
             .await
             .expect("require");
