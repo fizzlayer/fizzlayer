@@ -47,7 +47,14 @@ async fn run() -> GatewayResult<()> {
     let jti = Uuid::new_v4();
     db.insert_token(spec.gateway_id, user_id, "linked probe", jti, 3600)
         .await?;
-    let client_jwt = material.issue(&user_id.to_string(), workspace, &audience, jti, 3600)?;
+    let client_jwt = material.issue(
+        &user_id.to_string(),
+        workspace,
+        spec.gateway_id,
+        &audience,
+        jti,
+        3600,
+    )?;
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())

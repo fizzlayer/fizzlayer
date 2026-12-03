@@ -749,8 +749,7 @@ async fn apply_sight(
         )
         .await
         .map_err(GatewayError::database)?
-        .map(|row| row.get("trust_new_tools"))
-        .unwrap_or(false);
+        .is_some_and(|row| row.get("trust_new_tools"));
     let row = transaction
         .query_opt(
             "select p.pin_sha256, p.observed_sha256, p.status
