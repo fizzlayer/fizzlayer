@@ -377,13 +377,6 @@ pub fn link_outcome_and_body_test() {
   token |> should.equal("abc\"def")
 }
 
-pub fn github_provider_detection_test() {
-  api.github_enabled(200, "{\"providers\":[\"google\",\"github\"]}")
-  |> should.be_true
-  api.github_enabled(200, "{\"providers\":[\"google\"]}") |> should.be_false
-  api.github_enabled(503, "{}") |> should.be_false
-}
-
 pub fn email_shape_test() {
   api.valid_email("Ada@Example.com") |> should.be_true
   api.valid_email("  ada@example.com ") |> should.be_true
@@ -854,8 +847,27 @@ pub fn sign_in_matches_the_old_app_page_test() {
 pub fn email_links_open_the_right_form_test() {
   let #(reset, _) = signin.init(True, Some("access_token=a.b.c&type=recovery"))
   reset.mode |> should.equal(signin.Reset("a.b.c"))
-  let #(confirm, _) = signin.init(True, Some("access_token=a.b.c&type=signup"))
-  confirm.busy |> should.be_true
+  // A link waits for a click, so a link carrying someone else's token can't
+  // sign this browser in to their account.
+  let token = "h." <> "eyJlbWFpbCI6ImFkYUBleGFtcGxlLmNvbSJ9" <> ".s"
+  let #(confirm, _) =
+    signin.init(True, Some("access_token=" <> token <> "&type=signup"))
+  confirm.mode |> should.equal(signin.ConfirmLink(token, "ada@example.com"))
+  confirm.busy |> should.be_false
+  let html = element.to_string(signin.view(confirm, False))
+  assert string.contains(html, "Continue as ada@example.com")
+  assert string.contains(html, "Not me")
+  let #(clicked, _, outcome) = signin.update(confirm, signin.LinkConfirmed)
+  clicked.busy |> should.be_true
+  outcome |> should.equal(signin.Stay)
+  let #(back, _, _) = signin.update(confirm, signin.ModeChosen(signin.SignIn))
+  back.mode |> should.equal(signin.SignIn)
+  // A token without a readable email is refused, not sent.
+  let #(unreadable, _) =
+    signin.init(True, Some("access_token=a.b.c&type=signup"))
+  unreadable.mode |> should.equal(signin.SignIn)
+  unreadable.busy |> should.be_false
+  signin.token_email("a.b") |> should.equal(Error(Nil))
   let #(failed, _) = signin.init(True, Some("auth_error=cancelled"))
   failed.notice |> should.equal(signin.Problem("Sign-in was cancelled."))
   let #(expired, _) =

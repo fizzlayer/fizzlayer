@@ -1,0 +1,27 @@
+# Generated files. `linguist-generated` folds them in GitHub diffs, and
+# scripts/check-pr-size.sh leaves them out of the pull request size limit.
+# Add a path here only when a tool writes it and CI checks it is up to date.
+
+# Lockfiles
+Cargo.lock linguist-generated=true
+cli/Cargo.lock linguist-generated=true
+gateway/Cargo.lock linguist-generated=true
+supabase/compute/fizz-worker/Cargo.lock linguist-generated=true
+app/manifest.toml linguist-generated=true
+app/package-lock.json linguist-generated=true
+
+# Pages written by `gleam run -m prerender` (scripts/build-spa.sh).
+# .github/workflows/gleam.yml fails when they are out of date.
+public/fizz.css linguist-generated=true
+public/index.html linguist-generated=true
+public/gateway.html linguist-generated=true
+public/pricing.html linguist-generated=true
+public/self-host-chooser.html linguist-generated=true
+public/enterprise.html linguist-generated=true
+public/status.html linguist-generated=true
+public/changelog.html linguist-generated=true
+public/gateway-docs.html linguist-generated=true
+public/docs.html linguist-generated=true
+public/privacy.html linguist-generated=true
+public/terms.html linguist-generated=true
+public/self-host.html linguist-generated=true

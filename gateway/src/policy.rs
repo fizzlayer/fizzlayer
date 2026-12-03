@@ -93,11 +93,11 @@ pub fn match_effect(rules: &[PolicyRule], server: &str, tool: &str) -> Effect {
             (None, "*") => 1,
             _ => continue,
         };
-        if best.map(|(current, _)| rank > current).unwrap_or(true) {
+        if best.is_none_or(|(current, _)| rank > current) {
             best = Some((rank, rule.effect));
         }
     }
-    best.map(|(_, effect)| effect).unwrap_or(Effect::Deny)
+    best.map_or(Effect::Deny, |(_, effect)| effect)
 }
 
 /// Channel on the same winning rule as [`match_effect`]. Missing rules log only.
@@ -111,12 +111,11 @@ pub fn match_channel(rules: &[PolicyRule], server: &str, tool: &str) -> NotifyCh
             (None, "*") => 1,
             _ => continue,
         };
-        if best.map(|(current, _)| rank > current).unwrap_or(true) {
+        if best.is_none_or(|(current, _)| rank > current) {
             best = Some((rank, rule.notify_channel));
         }
     }
-    best.map(|(_, channel)| channel)
-        .unwrap_or(NotifyChannel::Log)
+    best.map_or(NotifyChannel::Log, |(_, channel)| channel)
 }
 
 pub fn decide(effect: Effect, approval: ApprovalHit, tool: &str) -> Step {

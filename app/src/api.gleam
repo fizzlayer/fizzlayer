@@ -53,17 +53,6 @@ pub fn link_outcome(status: Int, body: String) -> Result(Nil, String) {
   }
 }
 
-pub fn github_enabled(status: Int, body: String) -> Bool {
-  case status {
-    200 ->
-      case json.parse(body, providers_decoder()) {
-        Ok(providers) -> list.contains(providers, "github")
-        Error(_) -> False
-      }
-    _ -> False
-  }
-}
-
 pub fn error_message(body: String, fallback: String) -> String {
   message_or(body, fallback)
 }
@@ -100,11 +89,6 @@ fn username_decoder() -> decode.Decoder(String) {
 fn ok_decoder() -> decode.Decoder(Bool) {
   use ok <- decode.field("ok", decode.bool)
   decode.success(ok)
-}
-
-fn providers_decoder() -> decode.Decoder(List(String)) {
-  use providers <- decode.field("providers", decode.list(decode.string))
-  decode.success(providers)
 }
 
 fn message_or(body: String, fallback: String) -> String {
