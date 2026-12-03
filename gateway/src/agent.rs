@@ -273,15 +273,12 @@ pub async fn sync_once(request: SyncRequest<'_>) -> SyncOutcome {
     if let Some(etag) = request.etag {
         call = call.header(IF_NONE_MATCH, etag);
     }
-    let response = match call.send().await {
-        Ok(response) => response,
-        Err(_) => {
-            return hold(
-                "control plane was unreachable",
-                request.etag,
-                request.revision,
-            );
-        }
+    let Ok(response) = call.send().await else {
+        return hold(
+            "control plane was unreachable",
+            request.etag,
+            request.revision,
+        );
     };
     let status = response.status().as_u16();
     let etag =
@@ -512,14 +509,11 @@ async fn confirm_reload(
 }
 
 fn restore(path: &Path, previous: Option<&str>) -> Result<(), &'static str> {
-    match previous {
-        Some(text) => {
-            write_public(path, text.as_bytes()).map_err(|_| "config file could not be restored")
-        }
-        None => {
-            let _ = fs::remove_file(path);
-            Ok(())
-        }
+    if let Some(text) = previous {
+        write_public(path, text.as_bytes()).map_err(|_| "config file could not be restored")
+    } else {
+        let _ = fs::remove_file(path);
+        Ok(())
     }
 }
 
