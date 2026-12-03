@@ -22,6 +22,9 @@ jobs:
       - name: Check formatting
         working-directory: app
         run: gleam format --check
+      - name: Build with warnings as errors
+        working-directory: app
+        run: gleam build --warnings-as-errors
       - name: Classes only in ui.gleam
         run: bash scripts/check-ui-classes.sh
       - name: Test
