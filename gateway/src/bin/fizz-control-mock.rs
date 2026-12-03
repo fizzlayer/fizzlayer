@@ -380,7 +380,7 @@ fn render_fleet_doc(
         credentials: CredentialMode::Refuse,
         servers: vec![server("sample", "http://sample-mcp:8080/mcp")],
     })?;
-    render_fleet_yaml(&[primary, other, limited], 3000)
+    render_fleet_yaml(&[primary, other, limited], 3000).map(|render| render.yaml)
 }
 
 fn render_fleet_redacted(public_url: &str, upstream_key: &str) -> GatewayResult<String> {
@@ -398,7 +398,7 @@ fn render_fleet_redacted(public_url: &str, upstream_key: &str) -> GatewayResult<
             upstream_key,
         )],
     })?;
-    render_fleet_yaml(&[primary], 3000)
+    render_fleet_yaml(&[primary], 3000).map(|render| render.yaml)
 }
 
 struct FleetRow<'a> {
