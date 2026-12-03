@@ -96,6 +96,15 @@ async fn run() -> GatewayResult<()> {
     if crossed_back != 401 {
         return Err(GatewayError::message("gateway B token reached gateway A"));
     }
+    // A token for gateway A that names B's audience still has A's `ws` and
+    // `gw` claims, which B's route authorization rejects for every method.
+    let rebound = mint(&db, &material, GATEWAY_A, WORKSPACE_A, USER_A, &url_b).await?;
+    let rebound_status = post_status(&client, &url_b, &rebound).await?;
+    if rebound_status != 403 {
+        return Err(GatewayError::message(
+            "gateway B accepted a token minted for gateway A",
+        ));
+    }
 
     let _ = call_ok(&client, &url_b, &token_b, "tools/list", json!({})).await?;
     if !db
@@ -235,7 +244,14 @@ async fn mint(
     let jti = Uuid::new_v4();
     db.insert_token(gateway_id, user_id, "hosted probe", jti, 3600)
         .await?;
-    material.issue(&user_id.to_string(), workspace_id, audience, jti, 3600)
+    material.issue(
+        &user_id.to_string(),
+        workspace_id,
+        gateway_id,
+        audience,
+        jti,
+        3600,
+    )
 }
 
 async fn call_ok(

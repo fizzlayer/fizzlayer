@@ -8,7 +8,7 @@ This directory is the part Fizzlayer owns:
 |---|---|
 | `fizz-config` | Reads `gateway.servers` and writes agentgateway YAML. A rewrite is atomic, so the proxy's file watch can hot-reload it. This is the local standalone path. |
 | `fizz-agent` | Linked mode. Polls `GET /api/gateway/agent/config` with a registration token and writes that same file. It does not print the token or the YAML. |
-| Client JWTs | ES256 tokens, `iss=fizzlayer`, `aud` = the gateway URL, `sub`, `ws`, `jti`. agentgateway checks them with `jwtAuth`. |
+| Client JWTs | ES256 tokens, `iss=fizzlayer`, `aud` = the gateway URL, `sub`, `ws`, `gw` (gateway id), `jti`. agentgateway checks them with `jwtAuth`, and each route's `authorization` rule requires `ws` and `gw` to match that route's workspace and gateway for every request. |
 | `fizz-guard` | ExtMcp service. `tools/call` is allow, deny, or approve. `tools/list` pins each tool's name, description, and input schema. A changed description is removed from the list. A call is denied unless that pin is approved. |
 | `sample-mcp` | Three tools for the local test: `ping`, `admin_reset`, `move_funds`. |
 
