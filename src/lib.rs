@@ -14,7 +14,7 @@ pub mod homeassistant;
 pub mod live;
 pub mod mail;
 pub mod mcp;
-pub mod net;
+pub use fizz_gateway::net;
 pub mod notify;
 pub mod phone;
 pub mod security;
