@@ -48,6 +48,11 @@ const MAX_WS_MESSAGE_BYTES: usize = protocol::MAX_PACKET_BYTES + 8;
 const MQTT_CONNECT_WINDOW: Duration = Duration::from_secs(10);
 /// Longest silence allowed after CONNECT, also when keep-alive is 0 (off).
 const MQTT_MAX_SILENCE: Duration = Duration::from_secs(300);
+/// How often a live subscriber's credential is checked again.
+const RECHECK_EVERY: Duration = Duration::from_secs(60);
+/// How long a subscriber may stay unconfirmed while the check is unavailable
+/// or rate limited, before it is dropped anyway.
+const RECHECK_GRACE: Duration = Duration::from_secs(180);
 
 struct App {
     db: Option<Arc<Db>>,
@@ -575,7 +580,7 @@ fn json_live(
                 None => return Ok(()),
             }
         };
-    let mut scope: Option<(String, Option<String>, u64)> = None;
+    let mut scope: Option<(u64, ResolvedPrincipal, Recheck)> = None;
     let (tx, rx) = mpsc::sync_channel::<String>(64);
     let mut idle = Instant::now();
     loop {
@@ -584,6 +589,14 @@ fn json_live(
         }
         while let Ok(frame) = rx.try_recv() {
             let _ = socket.send(Message::Text(frame.into()));
+        }
+        if let Some((_, principal, recheck)) = &mut scope
+            && let Err(failure) = recheck.run(&db, &credential, principal)
+        {
+            let _ = socket.send(Message::Text(
+                error_frame(failure_code(failure), None).into(),
+            ));
+            break;
         }
         if idle.elapsed() > Duration::from_secs(25) {
             let _ = socket.send(Message::Ping(Vec::new().into()));
@@ -599,7 +612,7 @@ fn json_live(
                     Ok(ClientOp::Subscribe { sensor_id }) => {
                         match db.principal(&credential, sensor_id.as_deref()) {
                             Ok(resolved) => {
-                                if let Some((_, _, id)) = scope.take() {
+                                if let Some((id, _, _)) = scope.take() {
                                     app.hub.remove(id);
                                 }
                                 let sensor_scope = match &resolved.principal {
@@ -612,7 +625,7 @@ fn json_live(
                                     sensor_id: sensor_scope.clone(),
                                     tx: tx.clone(),
                                 });
-                                scope = Some((resolved.customer_id, sensor_scope.clone(), id));
+                                scope = Some((id, resolved, Recheck::new(Instant::now())));
                                 let _ = socket.send(Message::Text(
                                     json!({
                                         "op": "subscribed",
@@ -649,7 +662,7 @@ fn json_live(
             WsRead::Closed => break,
         }
     }
-    if let Some((_, _, id)) = scope {
+    if let Some((id, _, _)) = scope {
         app.hub.remove(id);
     }
     Ok(())
@@ -742,6 +755,70 @@ fn read_ws(socket: &mut WebSocket<TcpStream>) -> WsRead {
     }
 }
 
+/// Checks a live subscriber's credential again with the same RPC that let it
+/// subscribe, so an expired stream grant, a revoked agent token, or a paused
+/// or deleted sensor stops receiving rows while the socket stays open. Each
+/// connection runs at most one check per `RECHECK_EVERY`.
+struct Recheck {
+    confirmed: Instant,
+    next: Instant,
+}
+
+impl Recheck {
+    fn new(now: Instant) -> Self {
+        Self {
+            confirmed: now,
+            next: now + RECHECK_EVERY,
+        }
+    }
+
+    /// `Err` means the subscriber must be dropped.
+    fn run(
+        &mut self,
+        db: &Db,
+        credential: &str,
+        principal: &ResolvedPrincipal,
+    ) -> Result<(), PrincipalFailure> {
+        if Instant::now() < self.next {
+            return Ok(());
+        }
+        let sensor = match &principal.principal {
+            Principal::Device { sensor_id } => Some(sensor_id.as_str()),
+            Principal::Viewer { sensor_id } => sensor_id.as_deref(),
+        };
+        let answer = match db.principal(credential, sensor) {
+            Ok(resolved) if resolved == *principal => Ok(()),
+            Ok(_) => Err(PrincipalFailure::Unauthorized),
+            Err(failure) => Err(failure),
+        };
+        self.record(Instant::now(), answer)
+    }
+
+    /// A database outage or a rate limit is not proof that access ended, so
+    /// it keeps the subscriber for `RECHECK_GRACE` after the last good check.
+    /// The cap stops a revoked credential from staying subscribed by keeping
+    /// its own rate limit busy.
+    fn record(
+        &mut self,
+        now: Instant,
+        answer: Result<(), PrincipalFailure>,
+    ) -> Result<(), PrincipalFailure> {
+        self.next = now + RECHECK_EVERY;
+        match answer {
+            Ok(()) => {
+                self.confirmed = now;
+                Ok(())
+            }
+            Err(PrincipalFailure::Unavailable | PrincipalFailure::RateLimited)
+                if now.saturating_duration_since(self.confirmed) < RECHECK_GRACE =>
+            {
+                Ok(())
+            }
+            Err(failure) => Err(failure),
+        }
+    }
+}
+
 fn failure_code(failure: PrincipalFailure) -> &'static str {
     match failure {
         PrincipalFailure::Unauthorized => "unauthorized",
@@ -761,6 +838,7 @@ fn mqtt_tcp(mut stream: TcpStream, app: &App) -> std::io::Result<()> {
     let (tx, rx) = mpsc::sync_channel::<String>(64);
     let mut sub_id = None;
     let mut heard = Instant::now();
+    let mut recheck = Recheck::new(heard);
     'read: loop {
         if mqtt_timed_out(state.as_ref(), heard, Instant::now()) {
             break;
@@ -799,6 +877,14 @@ fn mqtt_tcp(mut stream: TcpStream, app: &App) -> std::io::Result<()> {
                     },
                 );
             }
+        }
+        if let Some(session) = &state
+            && sub_id.is_some()
+            && recheck
+                .run(&db, &session.credential, &session.principal)
+                .is_err()
+        {
+            break;
         }
         let mut byte = [0];
         match stream.read(&mut byte) {
@@ -1004,12 +1090,21 @@ fn mqtt_ws(mut socket: WebSocket<TcpStream>, app: &App) -> std::io::Result<()> {
         return Ok(());
     };
     let mut heard = Instant::now();
+    let mut recheck = Recheck::new(heard);
     'read: loop {
         if mqtt_timed_out(state.as_ref(), heard, Instant::now()) {
             break;
         }
         while let Ok(frame) = rx.try_recv() {
             deliver_ws_reading(&mut bridge, state.as_ref(), &frame);
+        }
+        if let Some(session) = &state
+            && sub_id.is_some()
+            && recheck
+                .run(&db, &session.credential, &session.principal)
+                .is_err()
+        {
+            break;
         }
         match read_ws(bridge.socket) {
             WsRead::Control | WsRead::Timeout => {}
@@ -1367,6 +1462,90 @@ mod tests {
         assert!(mqtt_timed_out(Some(&state), heard, later(91)));
         // A clock that reads earlier than `heard` is not a timeout.
         assert!(!mqtt_timed_out(None, later(5), heard));
+    }
+
+    #[test]
+    fn recheck_drops_revoked_credentials_and_bounds_outages() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut recheck = Recheck::new(start);
+        assert_eq!(recheck.next, at(60));
+        assert_eq!(recheck.record(at(60), Ok(())), Ok(()));
+        assert_eq!(recheck.next, at(120));
+        for failure in [
+            PrincipalFailure::Unauthorized,
+            PrincipalFailure::Paused,
+            PrincipalFailure::NotFound,
+        ] {
+            assert_eq!(
+                Recheck::new(start).record(at(60), Err(failure)),
+                Err(failure)
+            );
+        }
+        // An outage or a rate limit keeps the subscriber until the grace
+        // period after the last good answer runs out.
+        let busy = Err(PrincipalFailure::RateLimited);
+        assert_eq!(recheck.record(at(120), busy), Ok(()));
+        let down = Err(PrincipalFailure::Unavailable);
+        assert_eq!(recheck.record(at(180), down), Ok(()));
+        assert_eq!(recheck.record(at(240), down), down);
+    }
+
+    /// Answers each RPC with the next body in `bodies`, then stops listening.
+    fn fake_rpc(bodies: Vec<&'static str>) -> Db {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for body in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let head = read_head(&mut stream).unwrap();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|n| n.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                let mut request = vec![0; length];
+                stream.read_exact(&mut request).unwrap();
+                write_text(&stream, 200, body).unwrap();
+            }
+        });
+        Db::new(&format!("http://127.0.0.1:{port}"), "key").unwrap()
+    }
+
+    #[test]
+    fn recheck_asks_the_database_only_when_due() {
+        const CUSTOMER: &str = "11111111-1111-4111-8111-111111111111";
+        const SENSOR: &str = "22222222-2222-4222-8222-222222222222";
+        let viewer = ResolvedPrincipal {
+            principal: Principal::Viewer {
+                sensor_id: Some(SENSOR.into()),
+            },
+            customer_id: CUSTOMER.into(),
+        };
+        let same = r#"{"role":"viewer","customer_id":"11111111-1111-4111-8111-111111111111","sensor_id":"22222222-2222-4222-8222-222222222222"}"#;
+        let other = r#"{"role":"viewer","customer_id":"11111111-1111-4111-8111-111111111111","sensor_id":null}"#;
+        let db = fake_rpc(vec![same, other, r#"{"error":"unauthorized"}"#]);
+        let now = Instant::now();
+        let mut recheck = Recheck::new(now);
+        // Not due yet: no request is made, so the first answer stays queued.
+        assert_eq!(recheck.run(&db, "fizz_stream_x", &viewer), Ok(()));
+        recheck.next = now;
+        assert_eq!(recheck.run(&db, "fizz_stream_x", &viewer), Ok(()));
+        assert!(recheck.next > now);
+        recheck.next = now;
+        // A principal that changed scope is treated as revoked.
+        assert_eq!(
+            recheck.run(&db, "fizz_stream_x", &viewer),
+            Err(PrincipalFailure::Unauthorized)
+        );
+        recheck.next = now;
+        assert_eq!(
+            recheck.run(&db, "fizz_stream_x", &viewer),
+            Err(PrincipalFailure::Unauthorized)
+        );
     }
 
     /// A masked binary frame from a client, as a server reads it.
